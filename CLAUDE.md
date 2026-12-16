@@ -17,6 +17,6 @@ Browser viewer for Proto's live design changes. See README.md.
 
 ## Commands
 ```sh
-node --test tests/budget.test.mjs
+node --test tests/budget.test.mjs tests/units.test.mjs
 python tools/build_price_basis.py <scriptor job model.json> <out price_basis.json>
 ```

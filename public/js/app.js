@@ -3,22 +3,17 @@ import { Proto } from "./proto.js";
 import { ModelView } from "./scene.js";
 import { checkBasis, money, price, protoColumnCY } from "./budget.js";
 import { TRADES } from "./trades.js";
+import { parseLength, ftin } from "./units.js";
 
 const $ = (id) => document.getElementById(id);
 const BASIS_KEY = "proto-viewer.basis";
 const st = { cfg: null, proto: null, project: "", storeRef: "", root: "", params: [], levels: [], picked: new Set(),
   delta: null, seq: 0, basis: null, versions: [],
-  floor: "", hidden: new Set(), views: null, pickedFloor: "" };
+  floor: "", hidden: new Set(), views: null, pickedFloor: "", changes: [], sel: [], attrCache: new Map(), attrsUnsupported: false };
 const CUT_MM = 1219.2; // 4 ft: the usual plan cut height
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
-function ftin(mm) {
-  const inches = mm / 25.4, sign = inches < 0 ? "-" : "";
-  const a = Math.abs(inches), ft = Math.floor(a / 12), inch = Math.round((a - ft * 12) * 8) / 8;
-  return `${sign}${ft}'-${inch}"`;
 }
 
 function busy(text) {
@@ -75,76 +70,118 @@ async function loadModel() {
       const ex = await st.proto.elements(st.project, st.storeRef).catch(() => null);
       if (ex) view.retag(ex.elements || ex);
     }
-    st.delta = null;
+    st.delta = null; st.changes = []; st.sel = []; st.undo = []; st.attrCache = new Map(); st.attrsUnsupported = false;
     st.params = (p?.parameters || []).filter((x) => x.target);
     st.levels = p?.levels || [];
-    st.picked = new Set();
-    renderParams(); renderFloors(); renderTrades();
+    $("belowCount").textContent = info.below ? `(${info.below.toLocaleString()} hidden)` : "(none)";
+    $("below").disabled = !info.below;
+    renderParams(); renderFloors(); renderTrades(); renderChanges();
     $("loadInfo").textContent = `${info.elements.toLocaleString()} elements · ${(buf.byteLength / 1e6).toFixed(1)} MB · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
-    renderBudget(); renderDocs(); $("element").innerHTML = "Click an element to see where it comes from.";
+    renderBudget(); renderDocs(); renderSelection();
   } catch (e) { showError(e); }
   busy("");
+}
+
+function shown(mm, unit) {
+  return unit === "mm" || !unit ? ftin(mm) : `${mm} ${unit}`;
+}
+
+// What a sketch said each edit changed (from -> to), by target.
+function editRecord(target) {
+  return (st.delta?.edits || []).find((e) => e.target === target);
 }
 
 function renderParams() {
   const box = $("params");
   if (!st.params.length) {
-    box.innerHTML = `<span class="muted">Proto did not list this version's parameters. Use "Edit by hand" below.</span>`;
+    box.innerHTML = `<span class="muted">Proto did not list this version's design values. Select elements, or use "Edit the change list by hand".</span>`;
     return;
   }
-  box.innerHTML = st.params.map((p, i) => `<label title="${esc(p.target)}"><input type="checkbox" data-i="${i}" ${st.picked.has(p.target) ? "checked" : ""}>
-    <span>${esc(p.name)}</span><span class="v">${p.unit === "mm" ? ftin(p.value) : esc(p.value + " " + (p.unit || ""))}</span></label>`).join("");
-  box.querySelectorAll("input").forEach((el) => el.addEventListener("change", () => {
-    const t = st.params[+el.dataset.i].target;
-    el.checked ? st.picked.add(t) : st.picked.delete(t);
-    scheduleSketch();
+  box.innerHTML = st.params.map((p, i) => {
+    const ch = st.changes.some((c) => c.edits.some((e) => e.target === p.target)), r = editRecord(p.target);
+    return `<div class="prow${ch ? " changed" : ""}" title="${esc(p.target)}"><span>${esc(p.name)}</span>
+      <span class="v">${shown(p.value, p.unit)}${r ? ` → <b>${shown(r.to, p.unit)}</b>` : ""}</span>
+      <input data-i="${i}" placeholder="new" size="7"></div>`;
+  }).join("");
+  box.querySelectorAll("input").forEach((el) => el.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    const p = st.params[+el.dataset.i];
+    const e = typedEdit(p.target, `param.${p.name}`, el.value, p.unit, p.name);
+    if (e) addEdits([e]);
   }));
 }
 
-function pick(fn) {
-  st.picked = new Set(st.params.filter(fn).map((p) => p.target));
+// A typed value becomes an edit: a new value is the person's number; "+2 in" is a rule they state.
+function typedEdit(target, ref, text, unit, label) {
+  const v = parseLength(text);
+  if (!v) { showError(new Error(`"${text}" is not a length. Try 9'-10", 3000 mm or +2 in.`)); return null; }
+  if (unit && unit !== "mm") { showError(new Error(`${label} is in ${unit}; type it by hand in the change list.`)); return null; }
+  showError(null);
+  if (!v.relative) return { target, value: Math.round(v.mm * 1000) / 1000, basis: "person", _label: `${label} = ${ftin(v.mm)}` };
+  const sign = v.mm < 0 ? "-" : "+";
+  return { target, value: `${ref} ${sign} ${Math.abs(Math.round(v.mm * 1000) / 1000)} mm`, basis: "rule",
+    _label: `${label} ${sign} ${ftin(Math.abs(v.mm))}` };
+}
+
+// A change is one thing the person did (one typed value, maybe on many elements). A later change to the
+// same thing replaces it. If Proto refuses, the list goes back to what it was.
+async function addEdits(edits, label, extra = {}) {
+  const key = extra.key || edits.map((e) => e.target).sort().join("|");
+  const before = st.changes.slice();
+  st.changes = st.changes.filter((c) => c.key !== key);
+  st.changes.push({ key, label: label || edits[0]._label || edits[0].target, edits, ...extra });
+  st.undo = (st.undo || []).concat([before]);
+  const ok = await sketch(st.changes);
+  if (!ok) { st.changes = before; st.undo.pop(); await sketch(st.changes, true); }
+  renderChanges();
+}
+
+function renderChanges() {
+  const box = $("changes");
+  $("undo").disabled = !(st.undo || []).length;
+  $("clearChanges").disabled = !st.changes.length;
+  if (!st.changes.length) {
+    box.className = "small muted";
+    box.textContent = "No changes yet. Edit a design value, a floor height, or select elements and edit them.";
+  } else {
+    box.className = "small";
+    box.innerHTML = st.changes.map((c, i) => {
+      let r = c.edits.length === 1 ? editRecord(c.edits[0].target) : null;
+      if (r && (typeof r.from !== "number" || typeof r.to !== "number")) r = null;
+      return `<div class="crow"><span>${esc(c.label)}${r ? ` <span class="muted">(${shown(r.from)} → ${shown(r.to)})</span>` : ""}</span>
+        <button data-i="${i}" class="small x" title="Remove this change">✕</button></div>`;
+    }).join("");
+    box.querySelectorAll("button").forEach((b) => b.onclick = async () => {
+      st.undo = (st.undo || []).concat([st.changes.slice()]);
+      st.changes.splice(+b.dataset.i, 1);
+      await sketch(st.changes);
+      renderChanges();
+    });
+  }
   renderParams();
-  scheduleSketch();
 }
 
-// "Typical": the parameters that share the most common value (the repeated floor-to-floor), found from the
-// version itself; nothing about a building is written here.
-function typical(p) {
-  const counts = new Map();
-  for (const x of st.params) counts.set(x.value, (counts.get(x.value) || 0) + 1);
-  const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-  return top && top[1] > 1 && p.value === top[0];
+function protoEdits(list) {
+  return list.flatMap((c) => c.edits).map(({ target, value, basis }) => ({ target, value, basis }));
 }
 
-function sliderEdits() {
-  const n = +$("deltaNum").value;
-  if (!n || !st.picked.size) return [];
-  const sign = n < 0 ? "-" : "+";
-  return [...st.picked].map((t) => ({ target: t, value: `${t} ${sign} ${Math.abs(n)} in`, basis: "rule" }));
-}
-
-let timer = null;
-function scheduleSketch() {
-  clearTimeout(timer);
-  timer = setTimeout(() => sketch(sliderEdits()), 350);
-}
-
-async function sketch(edits) {
-  if (!st.storeRef || !view.root) return;
+async function sketch(list, quiet = false) {
+  if (!st.storeRef || !view.root) return false;
+  const edits = protoEdits(list);
   const my = ++st.seq;
   $("edits").value = JSON.stringify(edits, null, 1);
   if (!edits.length) {
     view.reset(); st.delta = null; applyFloor();
     $("sketchInfo").textContent = ""; $("keep").hidden = true;
-    renderBudget(); renderDocs();
-    return;
+    renderBudget(); renderDocs(); view.select(st.sel);
+    return true;
   }
-  busy("Proto is rebuilding what moves…");
-  showError(null);
+  busy("Proto is rebuilding what changes…");
+  if (!quiet) showError(null);
   const t0 = performance.now();
   try {
     const d = await st.proto.sketch(st.project, st.storeRef, edits, $("docs").checked);
-    if (my !== st.seq) return; // a newer change was asked for meanwhile
+    if (my !== st.seq) return true; // a newer change was asked for meanwhile
     const r = await view.apply(d);
     st.delta = d;
     applyFloor();
@@ -156,11 +193,13 @@ async function sketch(edits) {
       ${d.note ? `<div class="muted">${esc(d.note)}</div>` : ""}`;
     $("keep").hidden = false;
     $("keepEdits").value = JSON.stringify(edits, null, 1);
-    renderBudget(); renderDocs();
+    renderBudget(); renderDocs(); view.select(st.sel); renderSelection();
+    if (my === st.seq) busy("");
+    return true;
   } catch (e) {
-    if (my === st.seq) showError(e);
+    if (my === st.seq) { showError(e); busy(""); }
+    return false;
   }
-  if (my === st.seq) busy("");
 }
 
 function citeHtml(cites) {
@@ -213,18 +252,136 @@ function renderDocs() {
     <p class="muted">Pictures are previews; the PDF sheet render stays the drawing of record.</p>`;
 }
 
-function onPick(ud, y) {
-  const box = $("element");
+function onPick(ud, y, add) {
   const lv = y == null ? null : floorAt(y * 1000);
   st.pickedFloor = lv ? lv.path : "";
-  if (!ud) { box.className = "small muted"; box.textContent = "Click an element to see where it comes from."; return; }
+  const p = ud?.["proto:element"];
+  if (!p) { if (!add) st.sel = []; }
+  else if (add) st.sel = st.sel.includes(p) ? st.sel.filter((x) => x !== p) : st.sel.concat([p]);
+  else st.sel = [p];
+  view.select(st.sel);
+  renderSelection();
+}
+
+// Values Proto can change, used only when Proto does not list an element's values itself.
+const EDITABLE = {
+  ProtoWall: [["thickness", "Thickness"], ["base_offset", "Base offset"], ["top_offset", "Top offset"]],
+  ProtoColumn: [["width", "Width"], ["depth", "Depth"], ["diameter", "Diameter"], ["base_offset", "Base offset"], ["top_offset", "Top offset"]],
+  ProtoSlab: [["thickness", "Thickness"], ["offset", "Offset from level"]],
+};
+const LABEL = (a) => a.replace(/^proto:/, "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const MAX_ATTRS = 200;
+
+// The selected elements' values, from Proto (cached per version).
+async function loadAttrs() {
+  const want = st.sel.slice(0, MAX_ATTRS).filter((p) => !st.attrCache.has(p));
+  if (!want.length || st.attrsUnsupported) return;
+  try {
+    const r = await st.proto.elementAttrs(st.project, st.storeRef, want);
+    if (r === null) { st.attrsUnsupported = true; return; }
+    for (const el of r) st.attrCache.set(el.path, el);
+  } catch (e) { showError(e); }
+}
+
+function num(v) {
+  return typeof v === "number" ? v : null;
+}
+
+function valueText(a) {
+  if (num(a.value) === null) return esc(Array.isArray(a.value) ? `${a.value.length} points` : a.value);
+  return a.unit === "mm" ? ftin(a.value) : `${+a.value.toFixed(3)} ${esc(a.unit || "")}`;
+}
+
+function moveEdits(dx, dy) {
+  const paths = st.sel.filter((p) => (st.attrCache.get(p)?.move ?? true));
+  if (!paths.length) { showError(new Error("Proto cannot move this kind of element.")); return; }
+  const key = "move|" + paths.slice().sort().join("|");
+  const prev = st.changes.find((c) => c.key === key);
+  const [px, py] = prev ? prev.total : [0, 0];
+  const tx = Math.round((px + dx) * 10) / 10, ty = Math.round((py + dy) * 10) / 10;
+  const dir = (v, pos, neg) => `${ftin(Math.abs(v))} ${v >= 0 ? pos : neg}`;
+  const label = `Move ${paths.length > 1 ? paths.length + " elements" : paths[0].split("/").pop().slice(0, 28)} ${dir(tx, "east", "west")}, ${dir(ty, "north", "south")}`;
+  const edits = paths.map((p) => ({ target: `${p}.move`, value: [tx, ty], basis: "person" }));
+  addEdits(edits, label, { key, total: [tx, ty] });
+}
+
+async function renderSelection() {
+  const box = $("element");
+  if (!st.sel.length) { box.className = "small muted"; box.textContent = "Click an element to select it; shift-click to add more."; return; }
+  const my = (st.selSeq = (st.selSeq || 0) + 1);
+  await loadAttrs();
+  if (my !== st.selSeq) return;
   box.className = "small";
-  const rows = Object.entries(ud).filter(([k]) => !k.startsWith("_") && k !== "name")
-    .map(([k, v]) => `<div class="muted">${esc(k)}</div><div>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</div>`).join("");
-  box.innerHTML = `${ud._sketch ? `<div class="warn">Shown as sketched (${esc(ud._sketch)})</div>` : ""}
-    ${ud["proto:shape"] === "bbox" ? `<div class="warn">Placeholder box: Revit's bounding box for this element, not its shape.</div>` : ""}
-    ${lv ? `<div class="row"><span>Floor: <b>${esc(lv.name)}</b></span><button id="showFloor" class="small">Show this floor</button></div>` : ""}
-    <div class="kv"><div class="muted">trade</div><div>${esc(ud._trade || "")}</div>${rows}</div>`;
+  const uds = st.sel.map((p) => view.userData(p)).filter(Boolean);
+  const kinds = [...new Set(uds.map((u) => u["proto:kind"]))];
+  const cats = [...new Set(uds.map((u) => u["proto:category"] || u["proto:kind"]))];
+  const one = uds.length === 1 ? uds[0] : null;
+  const ref = st.attrCache.get(st.sel[0]);
+  const lv = st.pickedFloor ? levelsNow().find((l) => l.path === st.pickedFloor) : null;
+  let fields = [];
+  if (kinds.length === 1 && ref) {
+    fields = ref.attrs.filter((a) => a.editable).map((a) => ({ attr: a.attr, label: LABEL(a.attr), a, scope: "element" }));
+    for (const a of ref.type?.attrs || []) {
+      if (a.editable) fields.push({ attr: a.attr, label: `${LABEL(a.attr)} (type ${ref.type.name}, shared by ${ref.type.instances})`, a, scope: "type" });
+    }
+  } else if (kinds.length === 1) {
+    fields = (EDITABLE[kinds[0]] || []).map(([attr, label]) => ({ attr: "proto:" + attr, label, a: null, scope: "element" }));
+  }
+  const rows = fields.map((f, i) => {
+    const r = f.a?.target ? editRecord(f.a.target) : editRecord(`${st.sel[0]}.${f.attr.replace(/^proto:/, "")}`);
+    const cur = f.a ? valueText(f.a) : "";
+    return `<div class="prow"><span>${esc(f.label)}</span><span class="v">${cur}${r ? ` → <b>${ftin(r.to)}</b>` : ""}</span>
+      <input data-i="${i}" placeholder="new" size="7"></div>`;
+  }).join("");
+  const canMove = ref ? ref.move : false; // moves need Proto to list the element (same release as moves)
+  const readOnly = ref && one ? ref.attrs.filter((a) => !a.editable && a.attr.startsWith("proto:")) : [];
+  box.innerHTML = `<div><b>${uds.length.toLocaleString()} selected</b>: ${esc(cats.join(", "))}${lv ? ` on ${esc(lv.name)}` : ""}</div>
+    <div class="row"><button id="selSameFloor" class="small">Same kind on this floor</button><button id="selSameAll" class="small">Same kind everywhere</button>
+      <button id="selClear" class="small">Clear</button>${lv ? `<button id="showFloor" class="small">Show this floor</button>` : ""}</div>
+    ${one?.["proto:shape"] === "bbox" ? `<div class="warn">Placeholder box: Revit's bounding box for this element, not its shape.</div>` : ""}
+    ${fields.length ? `<p class="muted">Type a new value or a change (+1 in) and press Enter. It applies to every selected element${st.sel.length > MAX_ATTRS ? ` (values shown for the first ${MAX_ATTRS})` : ""}.</p><div class="params">${rows}</div>`
+      : `<p class="muted">${kinds.length > 1 ? "Select one kind of element to edit its values." : "Proto lists no values it can change on this element."}</p>`}
+    ${canMove ? `<p class="muted">Move: in Plan view, drag the selection; or type a distance.</p>
+      <div class="prow"><span>Move east (- = west)</span><span></span><input id="mvx" placeholder="0" size="7"></div>
+      <div class="prow"><span>Move north (- = south)</span><span></span><input id="mvy" placeholder="0" size="7"></div>` : ""}
+    ${readOnly.length ? `<details class="cite"><summary>Other values</summary><div class="kv">${readOnly.map((a) => `<div class="muted">${esc(LABEL(a.attr))}</div><div>${valueText(a)}</div>`).join("")}</div></details>` : ""}
+    ${one ? `<details class="cite"><summary>Where it comes from</summary><div class="kv">${Object.entries(one).filter(([k]) => !k.startsWith("_") && k !== "name")
+      .map(([k, v]) => `<div class="muted">${esc(k)}</div><div>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</div>`).join("")}</div></details>` : ""}`;
+  box.querySelectorAll(".params input[data-i]").forEach((el) => el.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    const f = fields[+el.dataset.i], short = f.attr.replace(/^proto:/, "");
+    const unit = f.a ? f.a.unit : "mm";
+    if (f.scope === "type") {
+      const e = typedEdit(f.a.target, `${ref.type.name}.${short}`, el.value, unit, `${ref.type.name} ${short}`);
+      if (e && confirm(`This changes ${ref.type.name} for all ${ref.type.instances} elements of that type. Go ahead?`)) addEdits([e], `${e._label} (type, ${ref.type.instances} elements)`);
+      return;
+    }
+    const edits = [];
+    for (const p of st.sel) {
+      const el2 = st.attrCache.get(p), name = p.split("/").pop();
+      const t = el2?.attrs.find((x) => x.attr === f.attr && x.editable)?.target || `${p}.${short}`;
+      const e = typedEdit(t, `${name}.${short}`, el.value, unit, `${name.slice(0, 28)} ${short.replace(/_/g, " ")}`);
+      if (!e) return;
+      edits.push(e);
+    }
+    addEdits(edits, edits.length > 1 ? `${f.label} ${el.value} on ${edits.length} elements` : edits[0]._label);
+  }));
+  const typedMove = () => {
+    const x = $("mvx").value.trim() ? parseLength($("mvx").value) : { mm: 0 }, y = $("mvy").value.trim() ? parseLength($("mvy").value) : { mm: 0 };
+    if (!x || !y) { showError(new Error("Type distances like 2'-0\" or -300 mm.")); return; }
+    if (x.mm || y.mm) moveEdits(x.mm, y.mm);
+  };
+  if (canMove) { $("mvx").onkeydown = $("mvy").onkeydown = (ev) => { if (ev.key === "Enter") typedMove(); }; }
+  const same = (sameFloor) => {
+    const r0 = one || uds[0];
+    const k = r0["proto:kind"], c = r0["proto:category"], lvl = r0["proto:level"];
+    st.sel = view.find((u) => u["proto:kind"] === k && (u["proto:category"] || "") === (c || "")
+      && (!sameFloor || !lvl || u["proto:level"] === lvl)).slice(0, 500);
+    view.select(st.sel); renderSelection();
+  };
+  $("selSameFloor").onclick = () => same(true);
+  $("selSameAll").onclick = () => same(false);
+  $("selClear").onclick = () => { st.sel = []; view.select([]); renderSelection(); };
   if (lv) $("showFloor").onclick = () => { $("floor").value = lv.path; applyFloor(true); };
 }
 
@@ -270,10 +427,26 @@ function applyFloor(refit = false) {
   }
   if (plan !== !!view.planBox) view.setPlan(plan);
   else if (refit) view.fit();
+  renderFloorEdit(i < 0 ? null : ls[i]);
   const v = i < 0 ? null : viewFor(ls[i]);
   $("openDrawing").hidden = !v;
   $("drawingNote").textContent = st.views ? (i < 0 ? "pick a floor to open Proto's plan drawing." : v ? "Proto has a plan drawing of this floor." : "Proto has no plan drawing of this floor.")
     : "Proto's own plan drawing opens when Proto offers it.";
+}
+
+function renderFloorEdit(l) {
+  const box = $("floorEdit");
+  if (!l) { box.innerHTML = ""; return; }
+  const r = l.target ? editRecord(l.target) : null;
+  box.innerHTML = `<div class="prow"><span>Elevation ${ftin(l.elev)}${r ? " (changed)" : ""}</span><span></span>
+    ${l.target ? `<input id="elevIn" placeholder="new" size="7">` : ""}</div>
+    ${l.target ? "" : `<div class="muted">This floor's height follows a design value (${esc(l.expr || "")}); change that value above.</div>`}`;
+  if (l.target) $("elevIn").onkeydown = (ev) => {
+    if (ev.key !== "Enter") return;
+    const name = l.path.split("/").pop();
+    const e = typedEdit(l.target, `${name}.elevation`, ev.target.value, "mm", `${l.name} elevation`);
+    if (e) addEdits([e]);
+  };
 }
 
 async function openDrawing() {
@@ -323,6 +496,7 @@ let view;
 async function main() {
   st.cfg = await (await fetch("config.json", { cache: "no-store" })).json();
   view = new ModelView($("canvas"), onPick);
+  view.onMove = (dx, dy) => moveEdits(dx, dy);
   st.proto = new Proto(st.cfg.protoUrl, () => auth.current()?.token);
   $("project").value = new URLSearchParams(location.hash.slice(1)).get("project") || st.cfg.project || "";
   const dev = st.cfg.devToken && /^http:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(st.cfg.protoUrl);
@@ -338,15 +512,16 @@ async function main() {
   $("version").onchange = () => { st.storeRef = $("version").value; renderWho(); };
   $("load").onclick = loadModel;
   $("reload").onclick = async () => { $("newVersion").hidden = true; await loadVersions(); await loadModel(); };
-  $("selTypical").onclick = () => pick(typical);
-  $("selAll").onclick = () => pick(() => true);
-  $("selNone").onclick = () => pick(() => false);
-  $("delta").oninput = () => { $("deltaNum").value = $("delta").value; scheduleSketch(); };
-  $("deltaNum").oninput = () => { $("delta").value = $("deltaNum").value; scheduleSketch(); };
-  $("docs").onchange = scheduleSketch;
-  $("resetChange").onclick = () => { $("delta").value = 0; $("deltaNum").value = 0; sketch([]); };
-  $("runEdits").onclick = () => {
-    try { sketch(JSON.parse($("edits").value || "[]")); } catch (e) { showError(new Error(`Edits are not valid JSON: ${e.message}`)); }
+  $("docs").onchange = () => sketch(st.changes);
+  $("undo").onclick = async () => { st.changes = (st.undo || []).pop() || []; await sketch(st.changes); renderChanges(); };
+  $("clearChanges").onclick = async () => { st.undo = (st.undo || []).concat([st.changes.slice()]); st.changes = []; await sketch([]); renderChanges(); };
+  $("below").onchange = () => view.setShowBelow($("below").checked);
+  $("runEdits").onclick = async () => {
+    let list;
+    try { list = JSON.parse($("edits").value || "[]"); } catch (e) { showError(new Error(`Edits are not valid JSON: ${e.message}`)); return; }
+    st.undo = (st.undo || []).concat([st.changes.slice()]);
+    st.changes = list.map((e) => ({ key: e.target, label: `${e.target} = ${e.value}`, edits: [e] }));
+    await sketch(st.changes); renderChanges();
   };
   $("copyEdits").onclick = () => navigator.clipboard.writeText($("keepEdits").value);
   $("ghost").onchange = () => view.setGhost($("ghost").checked);

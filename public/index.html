@@ -26,32 +26,29 @@
     </section>
 
     <section>
-      <h2>Design change</h2>
-      <p class="small muted">Pick what to change, then move the slider. Proto rebuilds only what moves; nothing is saved.</p>
-      <div class="row">
-        <button id="selTypical" class="small">Typical floors</button>
-        <button id="selAll" class="small">All</button>
-        <button id="selNone" class="small">None</button>
-      </div>
+      <h2>Design values</h2>
+      <p class="small muted">Type a new value (9'-10", 3000 mm) or a change (+2 in) and press Enter.</p>
       <div id="params" class="params"></div>
-      <label class="slider">Change each picked value by
-        <span><input id="delta" type="range" min="-12" max="24" step="1" value="0">
-        <input id="deltaNum" type="number" min="-120" max="240" step="0.5" value="0"> in</span></label>
-      <label class="check"><input id="docs" type="checkbox" checked> Also check drawings, schedules and quantities</label>
-      <div class="row"><button id="resetChange">Back to the stored design</button></div>
-      <details>
-        <summary>Edit by hand</summary>
-        <p class="small muted">Edits as Proto takes them: target, value (a number you give, or a rule), basis.</p>
-        <textarea id="edits" rows="6" spellcheck="false"></textarea>
-        <button id="runEdits">Sketch these edits</button>
-      </details>
+    </section>
+
+    <section>
+      <h2>Changes</h2>
+      <div id="changes" class="small muted">No changes yet. Edit a design value, a floor height, or select elements and edit them.</div>
+      <div class="row"><button id="undo" class="small" disabled>Undo last</button><button id="clearChanges" class="small" disabled>Back to the stored design</button></div>
+      <label class="check small"><input id="docs" type="checkbox" checked> Also check drawings, schedules and quantities</label>
       <div id="sketchInfo" class="small"></div>
+      <details>
+        <summary class="small">Edit the change list by hand</summary>
+        <p class="small muted">Edits as Proto takes them: target, value (a number in the attribute's unit, or a rule), basis.</p>
+        <textarea id="edits" rows="6" spellcheck="false"></textarea>
+        <button id="runEdits" class="small">Use these edits</button>
+      </details>
       <details id="keep" hidden>
-        <summary>Keep this change</summary>
+        <summary class="small">Keep these changes</summary>
         <p class="small">A sketch is never stored. To keep it, ask Proto to propose it with these same edits
           (in Claude: "propose this change in Proto"); it is then previewed and approved as usual.</p>
         <textarea id="keepEdits" rows="5" readonly></textarea>
-        <button id="copyEdits">Copy edits</button>
+        <button id="copyEdits" class="small">Copy edits</button>
       </details>
     </section>
 
@@ -61,6 +58,7 @@
       <div class="row"><label class="check inline"><input type="radio" name="mode" value="3d" checked> 3D</label>
         <label class="check inline"><input type="radio" name="mode" value="plan"> Plan (from above)</label></div>
       <label class="check"><input id="cut" type="checkbox" checked> Cut at 4 ft, like a floor plan</label>
+      <div id="floorEdit" class="small"></div>
       <p class="small muted">Or click an element and pick "Show this floor". The plan is the 3D model seen from above;
         <span id="drawingNote">Proto's own plan drawing opens when Proto offers it.</span></p>
       <button id="openDrawing" class="small" hidden>Open Proto's plan drawing</button>
@@ -77,6 +75,7 @@
       <label class="check"><input id="ghost" type="checkbox"> Fade what did not change</label>
       <div class="legend"><span class="sw moved"></span>moved <span class="sw replaced"></span>reshaped
         <span class="sw added"></span>added</div>
+      <label class="check small"><input id="below" type="checkbox"> Show items below the building <span id="belowCount" class="muted"></span></label>
       <button id="fit" class="small">Fit to view</button>
     </section>
   </aside>
@@ -100,8 +99,8 @@
       <div id="documents" class="small muted">Shown after a sketch.</div>
     </section>
     <section>
-      <h2>Element</h2>
-      <div id="element" class="small muted">Click an element to see where it comes from.</div>
+      <h2>Selection</h2>
+      <div id="element" class="small muted">Click an element to select it; shift-click to add more.</div>
     </section>
   </aside>
 </main>

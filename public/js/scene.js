@@ -29,6 +29,12 @@ function setMaterial(obj, m) {
   obj.traverse((o) => { if (o.isMesh) o.material = m; });
 }
 
+// The colour an element should have (kept so a selection can be undone onto the right one).
+function paint(obj, m) {
+  obj.userData._mat = m;
+  if (!obj.userData._selected) setMaterial(obj, m);
+}
+
 export class ModelView {
   constructor(canvas, onPick) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
@@ -55,12 +61,18 @@ export class ModelView {
     this.scene.add(sun);
     this.byPath = new Map();
     this.state = { touched: new Set(), extra: [], ghost: false, picked: null };
+    this.showBelow = false;
     this.onPick = onPick;
     this._resize();
     new ResizeObserver(() => this._resize()).observe(canvas);
     let down = null;
-    canvas.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
+    canvas.addEventListener("pointerdown", (e) => {
+      down = [e.clientX, e.clientY];
+      this._dragStart(e);
+    }, { capture: true });
+    canvas.addEventListener("pointermove", (e) => this._dragMove(e));
     canvas.addEventListener("pointerup", (e) => {
+      if (this.drag) { this._dragEnd(e); down = null; return; }
       if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) this._pick(e);
     });
     const loop = () => { this.controls.update(); this.renderer.render(this.scene, this.camera); requestAnimationFrame(loop); };
@@ -97,14 +109,15 @@ export class ModelView {
       }
     });
     for (const o of this.byPath.values()) {
-      setMaterial(o, this.baseMaterial(o));
+      paint(o, this.baseMaterial(o));
       o.userData._box = new THREE.Box3().setFromObject(o);
     }
+    const below = this.markBelow();
     this.retag();
     this.scene.add(this.root);
     this._vis();
     this.fit();
-    return { elements: this.byPath.size, meta: gltf.asset?.extras || gltf.parser?.json?.asset?.extras || {},
+    return { elements: this.byPath.size, below, meta: gltf.asset?.extras || gltf.parser?.json?.asset?.extras || {},
       untagged: [...this.byPath.values()].filter((o) => !o.userData["proto:category"]).length };
   }
 
@@ -157,7 +170,7 @@ export class ModelView {
   }
 
   _recolour() {
-    for (const [p, o] of this.byPath) if (!this.state.touched.has(p)) setMaterial(o, this.baseMaterial(o));
+    for (const [p, o] of this.byPath) if (!this.state.touched.has(p)) paint(o, this.baseMaterial(o));
   }
 
   setGhost(on) {
@@ -172,7 +185,7 @@ export class ModelView {
       if (!o) continue;
       o.position.copy(o.userData._home);
       o.userData._gone = false;
-      setMaterial(o, this.baseMaterial(o));
+      paint(o, this.baseMaterial(o));
     }
     for (const x of this.state.extra) x.parent?.remove(x);
     this.state.touched = new Set();
@@ -201,7 +214,7 @@ export class ModelView {
         if (!o) { missing.push(p); continue; }
         const [x, y, z] = op.translate.map((v) => v / 1000); // mm, Z up -> m, Y up
         o.position.copy(o.userData._home).add(new THREE.Vector3(x, z, -y));
-        setMaterial(o, MATS.moved);
+        paint(o, MATS.moved);
         this.state.touched.add(p);
       } else if (op.op === "replace" || op.op === "add") {
         const n = fresh.get(p);
@@ -211,7 +224,7 @@ export class ModelView {
         const copy = n.clone();
         copy.applyMatrix4(n.parent ? n.parent.matrixWorld : new THREE.Matrix4());
         copy.userData = { ...n.userData, _sketch: op.op, _trade: tradeOf(n.userData) };
-        setMaterial(copy, op.op === "add" ? MATS.added : MATS.replaced);
+        paint(copy, op.op === "add" ? MATS.added : MATS.replaced);
         this.root.add(copy);
         this.state.extra.push(copy);
       } else if (op.op === "remove") {
@@ -231,19 +244,74 @@ export class ModelView {
     const hits = ray.intersectObject(this.root, true).filter((h) => shown(h.object) && h.object.material !== MATS.ghost
       && (!this.range || this.rangeMode === "filter" || (h.point.y >= this.range[0] - 1e-3 && h.point.y <= this.range[1] + 1e-3)));
     const el = hits.length ? elementOf(hits[0].object) : null;
-    if (this.state.picked) {
-      const { obj, mats } = this.state.picked;
-      let i = 0;
-      obj.traverse((o) => { if (o.isMesh) o.material = mats[i++]; });
+    this.onPick(el ? { ...el.userData } : null, hits.length ? hits[0].point.y : null, e.shiftKey || e.ctrlKey || e.metaKey);
+  }
+
+  _ray(e) {
+    const c = this.renderer.domElement.getBoundingClientRect();
+    const v = new THREE.Vector2(((e.clientX - c.left) / c.width) * 2 - 1, -((e.clientY - c.top) / c.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(v, this.camera);
+    return ray;
+  }
+
+  // Plan view: drag a selected element to move the selection in plan. The person's drag is the value.
+  _dragStart(e) {
+    if (!this.planBox || !this.onMove || !(this.selected || []).length || e.button !== 0 || e.shiftKey) return;
+    const ray = this._ray(e);
+    const hit = ray.intersectObjects(this.selected, true)[0];
+    if (!hit) return;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -hit.point.y);
+    this.drag = { plane, start: hit.point.clone(), moved: false, homes: this.selected.map((o) => o.position.clone()) };
+    this.pan.enabled = false;
+    e.stopPropagation();
+  }
+
+  _dragMove(e) {
+    if (!this.drag) return;
+    const p = this._ray(e).ray.intersectPlane(this.drag.plane, new THREE.Vector3());
+    if (!p) return;
+    const d = p.sub(this.drag.start);
+    d.y = 0;
+    this.drag.delta = d;
+    this.drag.moved = d.length() > 0.01;
+    this.selected.forEach((o, i) => o.position.copy(this.drag.homes[i]).add(d));
+  }
+
+  _dragEnd() {
+    const dr = this.drag;
+    this.drag = null;
+    this.pan.enabled = !!this.planBox;
+    this.selected.forEach((o, i) => o.position.copy(dr.homes[i]));
+    if (dr.moved && dr.delta) this.onMove(dr.delta.x * 1000, -dr.delta.z * 1000); // glTF (x, -z) = model (x, y), mm
+  }
+
+  // Highlight the selected elements (paths); everything else keeps its colour.
+  select(paths) {
+    for (const o of this.selected || []) {
+      o.userData._selected = false;
+      if (o.userData._mat) setMaterial(o, o.userData._mat);
     }
-    this.state.picked = null;
-    if (el) {
-      const mats = [];
-      el.traverse((o) => { if (o.isMesh) mats.push(o.material); });
-      this.state.picked = { obj: el, mats };
-      setMaterial(el, MATS.picked);
+    this.selected = [];
+    for (const p of paths || []) {
+      const o = this.byPath.get(p);
+      if (!o) continue;
+      o.userData._selected = true;
+      setMaterial(o, MATS.picked);
+      this.selected.push(o);
     }
-    this.onPick(el ? { ...el.userData } : null, hits.length ? hits[0].point.y : null);
+  }
+
+  // Paths of shown elements matching a test on their userData (for "select the same").
+  find(test) {
+    const out = [];
+    for (const [p, o] of this.byPath) if (o.visible && test(o.userData)) out.push(p);
+    return out;
+  }
+
+  userData(path) {
+    const o = this.byPath.get(path);
+    return o ? o.userData : null;
   }
 
   _inRange(o) {
@@ -252,8 +320,29 @@ export class ModelView {
     return b.min.y >= this.range[0] && b.min.y <= this.range[1];
   }
 
+  // Elements whose top is more than 3 m under the lowest floor slab: in the source as drawn, but not in
+  // the building (e.g. layouts parked on a datum level). Counted and shown on request, never dropped.
+  markBelow() {
+    let floor = Infinity;
+    for (const o of this.byPath.values()) {
+      if (o.userData["proto:kind"] === "ProtoSlab" && o.userData._box) floor = Math.min(floor, o.userData._box.min.y);
+    }
+    let n = 0;
+    for (const o of this.byPath.values()) {
+      o.userData._below = isFinite(floor) && !!o.userData._box && o.userData._box.max.y < floor - 3;
+      if (o.userData._below) n++;
+    }
+    return n;
+  }
+
+  setShowBelow(on) {
+    this.showBelow = on;
+    if (this.root) this._vis();
+  }
+
   _vis() {
-    for (const o of this.byPath.values()) o.visible = !o.userData._gone && !this.hiddenTrades.has(o.userData._trade) && this._inRange(o);
+    for (const o of this.byPath.values()) o.visible = !o.userData._gone && !this.hiddenTrades.has(o.userData._trade) && this._inRange(o)
+      && (this.showBelow || !o.userData._below);
     for (const x of this.state.extra) x.visible = !this.hiddenTrades.has(x.userData._trade) && this._inRange(x);
   }
 

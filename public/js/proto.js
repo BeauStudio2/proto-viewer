@@ -77,6 +77,17 @@ export class Proto {
     }
   }
 
+  // Optional: selected elements' values and edit targets (proto#25). null when Proto has no such call.
+  async elementAttrs(project, storeRef, paths) {
+    try {
+      const r = await this.call("/v1/elements/attrs", { method: "POST", body: { project, store_ref: storeRef, paths } });
+      return Array.isArray(r) ? r : r.elements || [];
+    } catch (e) {
+      if ([0, 404, 405].includes(e.status)) return null;
+      throw e;
+    }
+  }
+
   view(project, storeRef, name, categories) {
     const q = `project=${encodeURIComponent(project)}&store_ref=${encodeURIComponent(storeRef)}&view=${encodeURIComponent(name)}`
       + (categories && categories.length ? `&categories=${encodeURIComponent(categories.join(","))}` : "");
