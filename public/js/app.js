@@ -1,7 +1,7 @@
 import * as auth from "./auth.js";
 import { Proto } from "./proto.js";
 import { ModelView } from "./scene.js";
-import { checkBasis, money, price, protoColumnCY } from "./budget.js";
+import { checkBasis, money, price, protoColumnCY, quantitySummary } from "./budget.js";
 import { TRADES } from "./trades.js";
 import { parseLength, ftin } from "./units.js";
 
@@ -161,8 +161,19 @@ function renderChanges() {
   renderParams();
 }
 
+// What followed a wall move (Proto says why for each) and what it would not move.
+function followNote(d) {
+  const why = new Map();
+  for (const o of d.ops || []) if (o.because) { const k = String(o.because).replace(/ (to|along|as|by|with) .*$/, ""); why.set(k, (why.get(k) || 0) + 1); }
+  const c = d.conflicts || [];
+  return `${why.size ? `<div>Followed: ${[...why.entries()].map(([k, n]) => `${n} ${esc(k)}`).join("; ")}.</div>` : ""}
+    ${c.length ? `<div class="warn">${c.length} not moved (${esc([...new Set(c.map((x) => x.reason.replace(/ of .*$/, "")))].join("; "))}). <button id="selConflicts" class="small">Select them</button></div>` : ""}`;
+}
+
 function protoEdits(list) {
-  return list.flatMap((c) => c.edits).map(({ target, value, basis }) => ({ target, value, basis }));
+  // Only Proto's edit fields go out (line, floors and follow shape a wall move; see Proto docs/VIEWER.md).
+  return list.flatMap((c) => c.edits).map(({ target, value, basis, line, floors, follow }) =>
+    Object.fromEntries(Object.entries({ target, value, basis, line, floors, follow }).filter(([, v]) => v !== undefined)));
 }
 
 async function sketch(list, quiet = false) {
@@ -190,7 +201,9 @@ async function sketch(list, quiet = false) {
     $("sketchInfo").innerHTML = `${(s.touched || 0).toLocaleString()} elements changed: ${(s.moved || 0).toLocaleString()} moved, ${(s.replaced || 0).toLocaleString()} reshaped, ${s.added || 0} added, ${s.removed || 0} removed.
       ${(s.levels_changed || []).length} levels move. <span class="muted">${secs} s round trip</span>
       ${r.missing.length ? `<div class="warn">${r.missing.length} changed elements had no shape in the reply.</div>` : ""}
+      ${followNote(d)}
       ${d.note ? `<div class="muted">${esc(d.note)}</div>` : ""}`;
+    if ($("selConflicts")) $("selConflicts").onclick = () => { st.sel = (d.conflicts || []).map((c) => c.element); view.select(st.sel); renderSelection(); };
     $("keep").hidden = false;
     $("keepEdits").value = JSON.stringify(edits, null, 1);
     renderBudget(); renderDocs(); view.select(st.sel); renderSelection();
@@ -209,6 +222,12 @@ function citeHtml(cites) {
   }).join("");
 }
 
+// Edits that move or reshape elements (not storey heights or parameters): the floor-height price basis
+// does not cover them. The viewer shows Proto's measured quantity changes and hands them to Scriptor.
+function byElements(edits) {
+  return edits.some((e) => !/^param\./.test(e.target) && !/\.elevation$/.test(e.target));
+}
+
 function renderBudget() {
   const box = $("budget");
   if (!st.basis) { box.className = "small muted"; box.innerHTML = "Load a price basis to see what a change costs."; return; }
@@ -219,6 +238,7 @@ function renderBudget() {
     box.innerHTML = head + `<p class="muted">Sketch a change to price it.</p>`;
     return;
   }
+  if (byElements(protoEdits(st.changes))) { renderElementBudget(head); return; }
   const p = price(b, st.delta, st.root, st.levels.map((l) => l.path));
   box.className = "small";
   const rows = p.lines.map((l) => `<tr><td>${esc(l.code)} ${esc(l.line)}<details class="cite"><summary>$${l.rate.toFixed(2)} ${esc(l.unit.replace("USD/", "per "))}</summary>
@@ -234,6 +254,36 @@ function renderBudget() {
     ${tie ? `<p class="muted">Tie-out: Proto's own column volume change is ${tie.cy >= 0 ? "+" : ""}${tie.cy.toFixed(1)} cy over ${tie.elements} columns.</p>` : ""}
     <p><b>Not in this figure</b> (open gaps in the basis): ${(p.gaps || []).map((g) => esc(g.need)).join("; ")}.</p>
     <p class="muted">${esc(b.source.note)}</p>`;
+}
+
+function renderElementBudget(head) {
+  const box = $("budget");
+  box.className = "small";
+  if (!st.delta.documents) {
+    box.innerHTML = head + `<p class="warn">This change moves or reshapes elements, which the floor-height price basis does not cover. Turn on "Also check drawings, schedules and quantities" so Proto measures what changes.</p>`;
+    return;
+  }
+  const q = quantitySummary(st.delta, (p) => view.kindOf(p)) || [];
+  const rows = q.map((r) => `<tr><td>${esc(r.kind.replace(/^Proto/, ""))} ${esc(r.property)} <span class="muted">(${r.elements.toLocaleString()} elements)</span></td>
+    <td class="n">${r.change >= 0 ? "+" : ""}${r.change.toFixed(1)} ${esc(r.unit)}</td></tr>`).join("");
+  box.innerHTML = head + `<p><b>Not priced here.</b> Wall moves are repriced by Scriptor from Proto's measured quantity changes, cited element by element.</p>
+    ${rows ? `<table class="lines">${rows}</table>` : `<p class="muted">No quantity changed.</p>`}
+    <div class="row"><button id="forScriptor" class="small" ${rows ? "" : "disabled"}>Download the change for Scriptor</button></div>
+    <p class="muted">The file holds this sketch's edits, the stored version it starts from and every element's quantity change as Proto measured it. Ask Scriptor (Claude with the Scriptor connector) to reprice it against the budget.</p>`;
+  if (rows) $("forScriptor").onclick = downloadForScriptor;
+}
+
+function downloadForScriptor() {
+  const d = st.delta;
+  const out = { format: "proto-sketch-quantities/0", project: st.project, store_ref: st.storeRef,
+    base_root_hash: d.base_root_hash, edits: protoEdits(st.changes), changes: st.changes.map((c) => c.label),
+    quantities: d.documents.quantities, conflicts: d.conflicts || [], note: d.note,
+    source: "Proto /v1/sketch (documents=true); quantities measured by Proto from the sketched geometry" };
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" }));
+  a.download = `proto-sketch-${(d.base_root_hash || "").slice(0, 12)}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
 function renderDocs() {
@@ -342,6 +392,9 @@ async function renderSelection() {
     ${fields.length ? `<p class="muted">Type a new value or a change (+1 in) and press Enter. It applies to every selected element${st.sel.length > MAX_ATTRS ? ` (values shown for the first ${MAX_ATTRS})` : ""}.</p><div class="params">${rows}</div>`
       : `<p class="muted">${kinds.length > 1 ? "Select one kind of element to edit its values." : "Proto lists no values it can change on this element."}</p>`}
     ${canMove ? `<p class="muted">Move: in Plan view, drag the selection; or type a distance.</p>
+      ${wallFace() ? `<div class="prow"><span><b>Move this ${esc(wallFace().compass)} wall in</b> (- = out)</span><span></span><input id="mvin" placeholder="0" size="7"></div>
+      <div class="row small"><label><input type="checkbox" id="mvline" checked> whole line</label><label><input type="checkbox" id="mvfloors" checked> all floors</label>
+        <span class="muted">Joined walls stretch and floor edges follow.</span></div>` : ""}
       <div class="prow"><span>Move east (- = west)</span><span></span><input id="mvx" placeholder="0" size="7"></div>
       <div class="prow"><span>Move north (- = south)</span><span></span><input id="mvy" placeholder="0" size="7"></div>` : ""}
     ${readOnly.length ? `<details class="cite"><summary>Other values</summary><div class="kv">${readOnly.map((a) => `<div class="muted">${esc(LABEL(a.attr))}</div><div>${valueText(a)}</div>`).join("")}</div></details>` : ""}
@@ -371,6 +424,12 @@ async function renderSelection() {
     if (!x || !y) { showError(new Error("Type distances like 2'-0\" or -300 mm.")); return; }
     if (x.mm || y.mm) moveEdits(x.mm, y.mm);
   };
+  if (canMove && wallFace()) $("mvin").onkeydown = (ev) => {
+    if (ev.key !== "Enter") return;
+    const d = parseLength($("mvin").value);
+    if (!d) { showError(new Error("Type a distance like 10' or 3000 mm.")); return; }
+    faceMove(d.mm, $("mvline").checked, $("mvfloors").checked);
+  };
   if (canMove) { $("mvx").onkeydown = $("mvy").onkeydown = (ev) => { if (ev.key === "Enter") typedMove(); }; }
   const same = (sameFloor) => {
     const r0 = one || uds[0];
@@ -383,6 +442,43 @@ async function renderSelection() {
   $("selSameAll").onclick = () => same(false);
   $("selClear").onclick = () => { st.sel = []; view.select([]); renderSelection(); };
   if (lv) $("showFloor").onclick = () => { $("floor").value = lv.path; applyFloor(true); };
+}
+
+// Which way a plan direction faces, in model axes (+y = plan north of the model).
+function compassOf(v) {
+  const a = (Math.atan2(v[0], v[1]) * 180 / Math.PI + 360) % 360;
+  return ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round(a / 45) % 8];
+}
+
+// The selected wall's centreline (plan points, mm) when exactly one wall is selected and Proto gave its values.
+function wallFace() {
+  if (st.sel.length !== 1) return null;
+  const ax = st.attrCache.get(st.sel[0])?.attrs?.find((x) => x.attr === "proto:axis")?.value;
+  if (!(Array.isArray(ax) && ax.length >= 2)) return null;
+  // Inward = across the wall's centreline, toward the building's plan centre; the compass word names the
+  // outward side (model +y = plan north, as Proto takes it).
+  const a = ax[0], b = ax[ax.length - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!L) return null;
+  let n = [-(b[1] - a[1]) / L, (b[0] - a[0]) / L];
+  const c = view.planCentre();
+  if ((c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1] < 0) n = [-n[0], -n[1]];
+  return { inward: n, compass: compassOf([-n[0], -n[1]]) };
+}
+
+// One associative wall move: Proto carries the joined walls, slab edges and hosted elements, and with
+// line/floors the rest of that face. The distance is the person's; moves of the same wall add up.
+function faceMove(mm, line, floors) {
+  const p = st.sel[0], f = wallFace(), name = p.split("/").pop().slice(0, 28);
+  const key = `face|${p}|${line}|${floors}`;
+  const prev = st.changes.find((c) => c.key === key);
+  const total = Math.round(((prev ? prev.total : 0) + mm) * 10) / 10;
+  const v = [Math.round(f.inward[0] * total * 10) / 10, Math.round(f.inward[1] * total * 10) / 10];
+  const scope = [line ? "whole line" : "", floors ? "all floors" : ""].filter(Boolean).join(", ");
+  const label = `Move the ${f.compass} wall ${name} ${ftin(Math.abs(total))} ${total >= 0 ? "in" : "out"}${scope ? ` (${scope})` : ""}`;
+  const e = { target: `${p}.move`, value: v, basis: "person" };
+  if (line) e.line = true;
+  if (floors) e.floors = "all";
+  addEdits([e], label, { key, total });
 }
 
 // Levels at their current height: the stored elevation, or where the sketch moved it.
@@ -492,6 +588,52 @@ async function pollVersions() {
   } catch (_) { /* quiet: polling only */ }
 }
 
+// A change sent as a link (for example by Claude with the Proto connector):
+//   #project=<id>&store_ref=<ref>&change=<base64url of {"label": "...", "edits": [{target, value, basis, by?}]}>
+// The fragment never reaches a server. It is kept for the sign-in round trip and offered to the person, who
+// applies or ignores it; nothing is sketched until they say so.
+const LINK_KEY = "proto-viewer.link";
+function readLink() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  let raw = null;
+  if (h.get("change")) {
+    raw = { project: h.get("project") || "", store_ref: h.get("store_ref") || "", change: h.get("change") };
+    sessionStorage.setItem(LINK_KEY, JSON.stringify(raw));
+  } else {
+    try { raw = JSON.parse(sessionStorage.getItem(LINK_KEY) || "null"); } catch (_) { raw = null; }
+  }
+  if (!raw) return null;
+  try {
+    const b64 = raw.change.replace(/-/g, "+").replace(/_/g, "/");
+    const text = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+    const ch = JSON.parse(text);
+    const edits = (ch.edits || []).filter((e) => typeof e.target === "string" && e.value !== undefined && ["person", "rule"].includes(e.basis));
+    if (!edits.length || edits.length !== (ch.edits || []).length) throw new Error("The link's change has edits Proto would not take (each needs target, value and basis person or rule).");
+    if (raw.project && !$("project").value) $("project").value = raw.project;
+    return { project: raw.project, store_ref: raw.store_ref, label: String(ch.label || "Change from a link").slice(0, 200), edits };
+  } catch (e) {
+    sessionStorage.removeItem(LINK_KEY);
+    showError(new Error(`This link's change could not be read: ${e.message}`));
+    return null;
+  }
+}
+function dropLink() {
+  sessionStorage.removeItem(LINK_KEY);
+  history.replaceState(null, "", location.pathname + location.search);
+  $("linkChange").hidden = true;
+}
+function offerLink(link) {
+  const box = $("linkChange");
+  const wrong = link.store_ref && link.store_ref !== st.storeRef;
+  box.innerHTML = `<div><b>A link proposes a change</b></div><div>${esc(link.label)}</div>
+    <div class="muted">${link.edits.length.toLocaleString()} edits to Proto${wrong ? `; <span class="warn">made for another stored version</span>` : ""}. Nothing changes until you apply it.</div>
+    <details class="cite"><summary>The edits</summary><pre>${esc(JSON.stringify(link.edits.slice(0, 50), null, 1))}${link.edits.length > 50 ? "\n…" : ""}</pre></details>
+    <div class="row"><button id="linkApply">Apply</button><button id="linkIgnore">Ignore</button></div>`;
+  box.hidden = false;
+  $("linkApply").onclick = async () => { const l = link; dropLink(); await addEdits(l.edits.map((e) => ({ ...e })), l.label, { key: "link|" + l.label }); };
+  $("linkIgnore").onclick = dropLink;
+}
+
 let view;
 async function main() {
   st.cfg = await (await fetch("config.json", { cache: "no-store" })).json();
@@ -538,8 +680,15 @@ async function main() {
     try { const t = await f.text(); loadBasis(t); localStorage.setItem(BASIS_KEY, t); showError(null); } catch (err) { showError(err); }
   };
   renderWho();
+  const link = readLink();
   await loadVersions();
-  if (auth.current() && st.storeRef) loadModel();
+  if (link && auth.current() && [...$("version").options].some((o) => o.value === link.store_ref)) {
+    $("version").value = st.storeRef = link.store_ref;
+  }
+  if (auth.current() && st.storeRef) {
+    await loadModel();
+    if (link && auth.current()) offerLink(link);
+  }
   setInterval(pollVersions, 15000);
 }
 

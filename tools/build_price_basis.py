@@ -1,6 +1,7 @@
 """Build the viewer's price basis from a Scriptor job model (evaluates its own formulas; adds no number).
-Usage: python build_basis.py <model.json> <out.json>"""
+Usage: python build_price_basis.py <model.json> <out.json>"""
 import json, sys
+
 m = json.load(open(sys.argv[1])); n = m["nodes"]; C = m["citations"]
 memo = {}
 def ev(k):

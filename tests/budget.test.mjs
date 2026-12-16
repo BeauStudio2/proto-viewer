@@ -48,3 +48,15 @@ test("column tie-out sums only columns", () => {
   assert.equal(t.elements, 1);
   assert.ok(Math.abs(t.cy - 1.30795) < 1e-9);
 });
+
+import { quantitySummary } from "../public/js/budget.js";
+test("quantity summary sums by kind and quantity, skips unchanged", () => {
+  const delta = { documents: { quantities: [
+    { subject: "a", property: "props:area", unit: "m2", from: 1, to: 2 },
+    { subject: "b", property: "props:area", unit: "m2", from: 3, to: 1 },
+    { subject: "s", property: "props:volume", unit: "m3", from: 1, to: 1 },
+    { subject: "z", property: "props:volume", unit: "m3", from: null, to: 1 }] } };
+  const kind = (p) => ({ a: "ProtoWall", b: "ProtoWall", s: "ProtoSlab", z: "ProtoElement" })[p];
+  const r = quantitySummary(delta, kind);
+  assert.deepEqual(r.map((x) => [x.kind, x.property, x.change, x.elements]), [["ProtoElement", "volume", 1, 1], ["ProtoWall", "area", -1, 2]]);
+});

@@ -76,3 +76,20 @@ export function protoColumnCY(delta, kindOf) {
 }
 
 export const money = (v) => (v < 0 ? "-" : "+") + "$" + Math.abs(Math.round(v)).toLocaleString("en-US");
+
+// Proto's measured quantity changes for a sketch, summed by element kind and quantity (no price: repricing
+// is Scriptor's). Each line keeps the elements it came from so the export cites them.
+export function quantitySummary(delta, kindOf) {
+  const q = delta?.documents?.quantities;
+  if (!q) return null;
+  const by = new Map();
+  for (const x of q) {
+    const d = (x.to ?? 0) - (x.from ?? 0);
+    if (!d) continue;
+    const kind = kindOf(x.subject) || "unknown";
+    const k = `${kind}|${x.property}`;
+    const r = by.get(k) || { kind, property: x.property.replace("props:", ""), unit: x.unit, change: 0, elements: 0 };
+    r.change += d; r.elements++; by.set(k, r);
+  }
+  return [...by.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.property.localeCompare(b.property));
+}

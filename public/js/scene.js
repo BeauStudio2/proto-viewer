@@ -309,6 +309,14 @@ export class ModelView {
     return out;
   }
 
+  // Plan centre of the building (model mm), from the elements standing above the below-building items.
+  planCentre() {
+    const box = new THREE.Box3();
+    for (const o of this.byPath.values()) if (!o.userData._below && o.userData._box) box.union(o.userData._box);
+    const c = box.getCenter(new THREE.Vector3());
+    return [c.x * 1000, -c.z * 1000];
+  }
+
   userData(path) {
     const o = this.byPath.get(path);
     return o ? o.userData : null;

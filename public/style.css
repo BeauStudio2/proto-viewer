@@ -61,3 +61,6 @@ label.check.inline { display: inline-block; margin-right: 10px; }
 .prow.changed span:first-child { color: #2f6fde; font-weight: 600; }
 .crow { display: flex; justify-content: space-between; gap: 6px; padding: 3px 0; border-bottom: 1px solid #eceef2; }
 .crow .x { padding: 0 6px; }
+
+.linkchange { border: 1px solid #c9a227; background: #fff8e1; padding: 8px; border-radius: 4px; margin-bottom: 8px; }
+.linkchange pre { max-height: 160px; overflow: auto; font-size: 11px; }
