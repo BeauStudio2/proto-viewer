@@ -45,8 +45,12 @@ async function loadVersions() {
     const v = await st.proto.versions(st.project);
     st.versions = v;
     const sel = $("version");
-    sel.innerHTML = v.map((x, i) => `<option value="${esc(x.store_ref)}">${i === v.length - 1 ? "Latest: " : ""}${esc(x.root_hash.slice(0, 12))}</option>`).join("");
-    if (v.length) sel.value = v[v.length - 1].store_ref;
+    sel.innerHTML = v.map((x, i) => `<option value="${esc(x.store_ref)}">${i === v.length - 1 ? "Latest: " : ""}${esc(versionLabel(x))}</option>`).join("");
+    // Default: the version this person loaded last here; else the largest source (not generated) version
+    // when Proto says which is which; else the last listed.
+    const kept = localStorage.getItem(VERSION_KEY + st.project);
+    const sources = v.filter((x) => x.origin !== "generated" && typeof x.elements === "number").sort((a, b) => b.elements - a.elements);
+    if (v.length) sel.value = v.some((x) => x.store_ref === kept) ? kept : (sources[0] || v[v.length - 1]).store_ref;
     st.storeRef = sel.value;
     $("loadInfo").textContent = v.length ? `${v.length} stored version${v.length > 1 ? "s" : ""}` : "Proto has no stored version of this project yet.";
     showError(null);
@@ -54,8 +58,42 @@ async function loadVersions() {
   renderWho();
 }
 
+function versionLabel(x) {
+  const name = x.name || x.title || (x.package_uri ? x.package_uri.replace(/\/$/, "").split("/").slice(-2).join("/") : "");
+  return `${name ? name + " · " : ""}${x.root_hash.slice(0, 12)}`;
+}
+
+function renderOverlays() {
+  const sel = $("overlayPick");
+  if (!sel) return;
+  const shown = new Set(view.overlays ? view.overlays.keys() : []);
+  const others = (st.versions || []).filter((x) => x.store_ref !== st.storeRef);
+  sel.innerHTML = others.length ? others.map((x) => `<option value="${esc(x.store_ref)}">${esc(versionLabel(x))}</option>`).join("")
+    : `<option value="">No other stored version</option>`;
+  $("overlayAdd").disabled = !others.length || !view.root;
+  $("overlayList").innerHTML = [...shown].map((l) => `<div class="crow"><span>${esc(l)}</span><button class="small" data-rm="${esc(l)}">✕</button></div>`).join("");
+  $("overlayList").querySelectorAll("button[data-rm]").forEach((b) => { b.onclick = () => { view.removeOverlay(b.dataset.rm); renderOverlays(); renderTrades(); }; });
+}
+
+async function addOverlay() {
+  const ref = $("overlayPick").value;
+  const x = (st.versions || []).find((v) => v.store_ref === ref);
+  if (!x) return;
+  busy("Loading the trade model from Proto…");
+  try {
+    const buf = await st.proto.model(st.project, ref);
+    const r = await view.addOverlay(buf, versionLabel(x));
+    applyFloor();
+    showError(null);
+    $("overlayInfo").textContent = `${r.elements.toLocaleString()} elements added (view only).`;
+  } catch (e) { showError(e); }
+  busy("");
+  renderOverlays(); renderTrades();
+}
+
 async function loadModel() {
   st.storeRef = $("version").value;
+  try { localStorage.setItem(VERSION_KEY + st.project, st.storeRef); } catch (_) { /* private mode */ }
   st.root = (st.versions.find((v) => v.store_ref === st.storeRef) || {}).root_hash || "";
   busy("Loading the model from Proto…");
   showError(null);
@@ -75,7 +113,7 @@ async function loadModel() {
     st.levels = p?.levels || [];
     $("belowCount").textContent = info.below ? `(${info.below.toLocaleString()} hidden)` : "(none)";
     $("below").disabled = !info.below;
-    renderParams(); renderFloors(); renderTrades(); renderChanges();
+    renderParams(); renderFloors(); renderTrades(); renderChanges(); renderOverlays();
     $("loadInfo").textContent = `${info.elements.toLocaleString()} elements · ${(buf.byteLength / 1e6).toFixed(1)} MB · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
     renderBudget(); renderDocs(); renderSelection();
   } catch (e) { showError(e); }
@@ -266,10 +304,10 @@ function renderElementBudget(head) {
   const q = quantitySummary(st.delta, (p) => view.kindOf(p)) || [];
   const rows = q.map((r) => `<tr><td>${esc(r.kind.replace(/^Proto/, ""))} ${esc(r.property)} <span class="muted">(${r.elements.toLocaleString()} elements)</span></td>
     <td class="n">${r.change >= 0 ? "+" : ""}${r.change.toFixed(1)} ${esc(r.unit)}</td></tr>`).join("");
-  box.innerHTML = head + `<p><b>Not priced here.</b> Wall moves are repriced by Scriptor from Proto's measured quantity changes, cited element by element.</p>
+  box.innerHTML = head + `<p><b>Not priced here.</b> Moves are repriced by Scriptor from Proto's measured quantity changes, cited element by element.</p>
     ${rows ? `<table class="lines">${rows}</table>` : `<p class="muted">No quantity changed.</p>`}
-    <div class="row"><button id="forScriptor" class="small" ${rows ? "" : "disabled"}>Download the change for Scriptor</button></div>
-    <p class="muted">The file holds this sketch's edits, the stored version it starts from and every element's quantity change as Proto measured it. Ask Scriptor (Claude with the Scriptor connector) to reprice it against the budget.</p>`;
+    <div class="row"><button id="forScriptor" class="small" ${rows ? "" : "disabled"}>Download the quantity changes</button></div>
+    <p class="muted">Scriptor reprices a change once it is saved in Proto and its measured quantities reach Mnemonic (in progress). The file is the same data, for checking.</p>`;
   if (rows) $("forScriptor").onclick = downloadForScriptor;
 }
 
@@ -308,6 +346,15 @@ function renderDocs() {
 }
 
 function onPick(ud, y, add) {
+  if (ud?._overlay) {   // an element of a view-only trade model: shown, never selected for editing
+    const box = $("element");
+    box.className = "small";
+    box.innerHTML = `<div><b>${esc(ud._overlay)}</b> model (view only)</div>
+      <div class="kv">${["proto:category", "proto:level", "proto:kind", "proto:element", "proto:shape"].filter((k) => ud[k])
+        .map((k) => `<div class="muted">${esc(k.replace("proto:", ""))}</div><div>${esc(ud[k])}</div>`).join("")}</div>
+      <p class="muted">Edits apply to the loaded model only. Trade models are shown as Kryptos read them.</p>`;
+    return;
+  }
   const lv = y == null ? null : floorAt(y * 1000);
   st.pickedFloor = lv ? lv.path : "";
   const p = ud?.["proto:element"];
@@ -598,6 +645,7 @@ async function pollVersions() {
 // The fragment never reaches a server. It is kept for the sign-in round trip and offered to the person, who
 // applies or ignores it; nothing is sketched until they say so.
 const LINK_KEY = "proto-viewer.link";
+const VERSION_KEY = "proto-viewer.version.";
 function readLink() {
   const h = new URLSearchParams(location.hash.slice(1));
   let raw = null;
@@ -678,6 +726,7 @@ async function main() {
   $("cut").onchange = () => applyFloor(true);
   $("openDrawing").onclick = openDrawing;
   $("closeDrawing").onclick = () => { $("drawing").hidden = true; };
+  $("overlayAdd").onclick = addOverlay;
   $("tradesAll").onclick = () => { st.hidden = new Set(); view.setHiddenTrades(st.hidden); renderTrades(); };
   $("basisFile").onchange = async (e) => {
     const f = e.target.files[0];

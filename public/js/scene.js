@@ -95,6 +95,8 @@ export class ModelView {
 
   async load(buffer) {
     if (this.root) this.scene.remove(this.root);
+    for (const r of (this.overlays || new Map()).values()) this.scene.remove(r);
+    this.overlays = new Map();
     const gltf = await this.parse(buffer);
     this.root = gltf.scene;
     this.byPath.clear();
@@ -119,6 +121,44 @@ export class ModelView {
     this.fit();
     return { elements: this.byPath.size, below, meta: gltf.asset?.extras || gltf.parser?.json?.asset?.extras || {},
       untagged: [...this.byPath.values()].filter((o) => !o.userData["proto:category"]).length };
+  }
+
+  // Another stored model (a trade's package in the same coordinates) shown beside the editable one.
+  // Its elements are keyed "<label>::<path>", flagged _overlay, and take part in trades, floors and
+  // the below-building rule; they are never edited or sent to Proto as the loaded model's elements.
+  async addOverlay(buffer, label) {
+    this.removeOverlay(label);
+    const gltf = await this.parse(buffer);
+    const root = gltf.scene;
+    root.updateMatrixWorld(true);
+    let n = 0;
+    root.traverse((o) => {
+      if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+      const p = o.userData && o.userData["proto:element"];
+      const key = p && `${label}::${p}`;
+      if (key && !this.byPath.has(key)) {
+        o.userData._overlay = label;
+        o.userData._home = o.position.clone();
+        this.byPath.set(key, o);
+        paint(o, this.baseMaterial(o));
+        o.userData._box = new THREE.Box3().setFromObject(o);
+        n++;
+      }
+    });
+    this.overlays.set(label, root);
+    this.scene.add(root);
+    this.markBelow();
+    this.retag();
+    return { elements: n };
+  }
+
+  removeOverlay(label) {
+    const r = this.overlays?.get(label);
+    if (!r) return;
+    this.scene.remove(r);
+    this.overlays.delete(label);
+    for (const k of [...this.byPath.keys()]) if (k.startsWith(label + "::")) this.byPath.delete(k);
+    this.retag();
   }
 
   // Group elements into trades; `extra` ({path: {category, level, kind}}) fills what the glTF lacks.
@@ -305,7 +345,7 @@ export class ModelView {
   // Paths of shown elements matching a test on their userData (for "select the same").
   find(test) {
     const out = [];
-    for (const [p, o] of this.byPath) if (o.visible && test(o.userData)) out.push(p);
+    for (const [p, o] of this.byPath) if (o.visible && !o.userData._overlay && test(o.userData)) out.push(p);
     return out;
   }
 
