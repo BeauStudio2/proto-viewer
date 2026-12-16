@@ -6,8 +6,8 @@ import { OrbitControls } from "../vendor/three/addons/controls/OrbitControls.js"
 const COLORS = { base: 0xc9ccd1, moved: 0x2f6fde, replaced: 0xe8892b, added: 0x2fae5a, picked: 0xf2d22e };
 
 function mat(color, ghost = false) {
-  return new THREE.MeshLambertMaterial({ color, transparent: ghost, opacity: ghost ? 0.12 : 1,
-    depthWrite: !ghost, side: THREE.DoubleSide });
+  return new THREE.MeshStandardMaterial({ color, flatShading: true, roughness: 0.85, metalness: 0,
+    transparent: ghost, opacity: ghost ? 0.12 : 1, depthWrite: !ghost, side: THREE.DoubleSide });
 }
 
 const MATS = {
@@ -72,6 +72,7 @@ export class ModelView {
     this.byPath.clear();
     this.state = { touched: new Set(), extra: [], ghost: this.state.ghost, picked: null };
     this.root.traverse((o) => {
+      if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
       const p = o.userData && o.userData["proto:element"];
       if (p && !this.byPath.has(p)) {
         this.byPath.set(p, o);
@@ -90,7 +91,7 @@ export class ModelView {
     const r = size.length() / 2;
     this.camera.near = r / 500;
     this.camera.far = r * 20;
-    this.camera.position.copy(centre).add(new THREE.Vector3(r * 1.1, r * 0.6, r * 1.3));
+    this.camera.position.copy(centre).add(new THREE.Vector3(r * 1.3, r * 0.7, r * 1.6));
     this.camera.updateProjectionMatrix();
     this.controls.target.copy(centre);
   }
@@ -126,6 +127,7 @@ export class ModelView {
       const bin = Uint8Array.from(atob(delta.glb_base64), (c) => c.charCodeAt(0));
       const g = await this.parse(bin.buffer);
       g.scene.traverse((o) => {
+        if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
         const p = o.userData && o.userData["proto:element"];
         if (p && !fresh.has(p)) fresh.set(p, o);
       });
