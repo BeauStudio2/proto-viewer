@@ -49,7 +49,9 @@ async function loadVersions() {
     // Default: the version this person loaded last here; else the deploy's DEFAULT_ROOT_HASH; else the largest source (not generated) version
     // when Proto says which is which; else the last listed.
     const kept = localStorage.getItem(VERSION_KEY + st.project);
-    const sources = v.filter((x) => x.origin !== "generated" && typeof x.elements === "number").sort((a, b) => b.elements - a.elements);
+    // Built elements count, not placeholder boxes: a trade model of boxes is an overlay, not the design to edit.
+    const built = (x) => x.elements - (x.placeholders || 0);
+    const sources = v.filter((x) => x.origin !== "generated" && typeof x.elements === "number" && built(x) > 0).sort((a, b) => built(b) - built(a));
     const set = st.cfg.defaultRoot && v.find((x) => x.root_hash === st.cfg.defaultRoot);
     if (v.length) sel.value = v.some((x) => x.store_ref === kept) ? kept : (set || sources[0] || v[v.length - 1]).store_ref;
     st.storeRef = sel.value;
@@ -61,7 +63,8 @@ async function loadVersions() {
 
 function versionLabel(x) {
   const name = x.name || x.title || (x.package_uri ? x.package_uri.replace(/\/$/, "").split("/").slice(-2).join("/") : "");
-  return `${name ? name + " · " : ""}${x.root_hash.slice(0, 12)}`;
+  const n = typeof x.elements === "number" ? ` · ${x.elements.toLocaleString()} el` : "";
+  return `${name ? name + " · " : ""}${x.package_id ? x.package_id + " · " : ""}${x.root_hash.slice(0, 12)}${n}`;
 }
 
 function renderOverlays() {
