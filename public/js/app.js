@@ -26,13 +26,16 @@ function showError(e) {
   if (!e) { box.hidden = true; return; }
   box.textContent = e.message || String(e);
   box.hidden = false;
-  if (e.status === 401) { auth.signOut(); renderWho(); }
+  if (e.status === 401) { auth.expire(); renderWho(); }
 }
 
 function renderWho() {
   const s = auth.current();
-  $("who").textContent = s ? `Signed in as ${auth.who()}` : "Not signed in";
-  $("signIn").hidden = !!s;
+  const ended = auth.ended(), soon = auth.expiringSoon();
+  $("who").textContent = s ? `Signed in as ${auth.who()}${soon ? " (session ends soon)" : ""}` : ended ? "Signature session ended" : "Not signed in";
+  $("stay").hidden = !(soon || ended);
+  $("stay").textContent = ended ? "Continue (keeps your work)" : "Stay signed in";
+  $("signIn").hidden = !!s || ended;
   $("signOut").hidden = !s;
   $("load").disabled = !s || !st.storeRef;
 }
@@ -693,6 +696,7 @@ function offerLink(link) {
 
 let view;
 async function main() {
+  if (auth.handOffToOpener()) return;   // this is the sign-in window: the page that opened it takes over
   st.cfg = await (await fetch("config.json", { cache: "no-store" })).json();
   view = new ModelView($("canvas"), onPick);
   view.onMove = (dx, dy) => moveEdits(dx, dy);
@@ -706,6 +710,9 @@ async function main() {
   try { const saved = localStorage.getItem(BASIS_KEY); if (saved) loadBasis(saved); } catch (_) { localStorage.removeItem(BASIS_KEY); }
 
   $("signIn").onclick = () => auth.signIn(st.cfg).catch(showError);
+  $("stay").onclick = () => auth.continueInWindow(st.cfg).catch(showError);
+  auth.onChange((e) => { if (e) showError(e); renderWho(); });
+  setInterval(renderWho, 10e3);
   $("signOut").onclick = () => { auth.signOut(); renderWho(); };
   $("project").onchange = loadVersions;
   $("version").onchange = () => { st.storeRef = $("version").value; renderWho(); };
