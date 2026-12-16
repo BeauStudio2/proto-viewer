@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proto reference viewer</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><b>Proto</b> reference viewer <span id="projectTitle" class="muted"></span></div>
+  <div class="who"><span id="who" class="muted">Not signed in</span>
+    <button id="stay" hidden>Stay signed in</button><button id="signIn">Sign in with Signature</button><button id="signOut" hidden>Sign out</button></div>
+</header>
+
+<main>
+  <aside id="left">
+    <section>
+      <h2>Model</h2>
+      <label>Project <input id="project" autocomplete="off"></label>
+      <label>Version <select id="version"></select></label>
+      <button id="load" disabled>Load model</button>
+      <div id="loadInfo" class="muted small"></div>
+      <div id="newVersion" class="notice" hidden>A new approved version is available. <button id="reload">Reload</button></div>
+    </section>
+
+    <section>
+      <h2>Design values</h2>
+      <p class="small muted">Type a new value (9'-10", 3000 mm) or a change (+2 in) and press Enter.</p>
+      <div id="params" class="params"></div>
+    </section>
+
+    <section>
+      <h2>Changes</h2>
+      <div id="linkChange" class="small linkchange" hidden></div>
+      <div id="changes" class="small muted">No changes yet. Edit a design value, a floor height, or select elements and edit them.</div>
+      <div class="row"><button id="undo" class="small" disabled>Undo last</button><button id="clearChanges" class="small" disabled>Back to the stored design</button></div>
+      <label class="check small"><input id="docs" type="checkbox" checked> Also check drawings, schedules and quantities</label>
+      <div id="sketchInfo" class="small"></div>
+      <details>
+        <summary class="small">Edit the change list by hand</summary>
+        <p class="small muted">Edits as Proto takes them: target, value (a number in the attribute's unit, or a rule), basis.</p>
+        <textarea id="edits" rows="6" spellcheck="false"></textarea>
+        <button id="runEdits" class="small">Use these edits</button>
+      </details>
+      <details id="keep" hidden>
+        <summary class="small">Keep these changes</summary>
+        <p class="small">A sketch is never stored. To keep it, ask Proto to propose it with these same edits
+          (in Claude: "propose this change in Proto"); it is then previewed and approved as usual.</p>
+        <textarea id="keepEdits" rows="5" readonly></textarea>
+        <button id="copyEdits" class="small">Copy edits</button>
+      </details>
+    </section>
+
+    <section>
+      <h2>Floor</h2>
+      <label>Show <select id="floor"><option value="">All floors</option></select></label>
+      <div class="row"><label class="check inline"><input type="radio" name="mode" value="3d" checked> 3D</label>
+        <label class="check inline"><input type="radio" name="mode" value="plan"> Plan (from above)</label></div>
+      <label class="check"><input id="cut" type="checkbox" checked> Cut at 4 ft, like a floor plan</label>
+      <div id="floorEdit" class="small"></div>
+      <p class="small muted">Or click an element and pick "Show this floor". The plan is the 3D model seen from above;
+        <span id="drawingNote">Proto's own plan drawing opens when Proto offers it.</span></p>
+      <button id="openDrawing" class="small" hidden>Open Proto's plan drawing</button>
+    </section>
+
+    <section>
+      <h2>Trades</h2>
+      <div id="trades" class="params small muted">Load a model.</div>
+      <div class="row"><button id="tradesAll" class="small">All</button></div>
+      <h3 class="small">Trade models (view only)</h3>
+      <p class="small muted">Show another stored model in the same coordinates, such as the mechanical or electrical package.</p>
+      <select id="overlayPick" class="small"></select>
+      <div class="row"><button id="overlayAdd" class="small" disabled>Add to the view</button></div>
+      <div id="overlayList" class="small"></div>
+      <div id="overlayInfo" class="small muted"></div>
+    </section>
+
+    <section>
+      <h2>View</h2>
+      <label class="check"><input id="ghost" type="checkbox"> Fade what did not change</label>
+      <div class="legend"><span class="sw moved"></span>moved <span class="sw replaced"></span>reshaped
+        <span class="sw added"></span>added</div>
+      <label class="check small"><input id="below" type="checkbox"> Show items below the building <span id="belowCount" class="muted"></span></label>
+      <button id="fit" class="small">Fit to view</button>
+    </section>
+  </aside>
+
+  <div id="stage">
+    <canvas id="canvas"></canvas>
+    <div id="busy" hidden><div class="spinner"></div><span id="busyText"></span></div>
+    <div id="error" class="error" hidden></div>
+    <div id="drawing" hidden><div class="bar"><b id="drawingTitle"></b><button id="closeDrawing" class="small">Close</button></div>
+      <div class="sheet"><img id="drawingImg" alt="Plan drawing from Proto"></div></div>
+  </div>
+
+  <aside id="right">
+    <section>
+      <h2>Budget difference</h2>
+      <div id="budget" class="small muted">Load a price basis to see what a change costs.</div>
+      <label class="file small">Price basis <input id="basisFile" type="file" accept="application/json"></label>
+    </section>
+    <section>
+      <h2>Drawings and quantities</h2>
+      <div id="documents" class="small muted">Shown after a sketch.</div>
+    </section>
+    <section>
+      <h2>Selection</h2>
+      <div id="element" class="small muted">Click an element to select it; shift-click to add more.</div>
+    </section>
+  </aside>
+</main>
+
+<footer>GENERATED BY PROTO - FOR PRICING AND COORDINATION - NOT FOR CONSTRUCTION</footer>
+</body>
+</html>

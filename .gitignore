@@ -1,0 +1,4 @@
+public/config.json
+*.local.json
+price_basis*.json
+node_modules/
