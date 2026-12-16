@@ -277,7 +277,12 @@ function downloadForScriptor() {
   const d = st.delta;
   const out = { format: "proto-sketch-quantities/0", project: st.project, store_ref: st.storeRef,
     base_root_hash: d.base_root_hash, edits: protoEdits(st.changes), changes: st.changes.map((c) => c.label),
-    quantities: d.documents.quantities, conflicts: d.conflicts || [], note: d.note,
+    quantities: d.documents.quantities.map((x) => {
+      const u = view.userData(x.subject) || {};
+      const op = (d.ops || []).find((o) => o.element === x.subject);
+      return { ...x, kind: u["proto:kind"] || null, category: u["proto:category"] || null, level: u["proto:level"] || null,
+        because: op?.because || null };
+    }), ops: d.ops || [], conflicts: d.conflicts || [], note: d.note,
     source: "Proto /v1/sketch (documents=true); quantities measured by Proto from the sketched geometry" };
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], { type: "application/json" }));
