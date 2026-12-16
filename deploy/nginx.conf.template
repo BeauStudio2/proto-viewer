@@ -6,5 +6,8 @@ server {
   add_header X-Content-Type-Options nosniff always;
   add_header Referrer-Policy no-referrer always;
   location = /config.json { add_header Cache-Control "no-store" always; add_header Content-Security-Policy "default-src 'none'" always; }
-  location / { try_files $uri $uri/ /index.html; }
+  # Always revalidate the app's own files (ETag), so a redeploy is seen on the next load; a stale page
+  # mixed with new scripts breaks sign-in. The vendored library never changes under one path.
+  location / { expires -1; try_files $uri $uri/ /index.html; }
+  location /vendor/ { expires 7d; }
 }
