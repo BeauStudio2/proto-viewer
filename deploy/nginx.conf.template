@@ -1,0 +1,10 @@
+server {
+  listen ${PORT};
+  root /usr/share/nginx/html;
+  server_tokens off;
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' ${PROTO_URL} ${SIGNIN_ORIGIN}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
+  add_header X-Content-Type-Options nosniff always;
+  add_header Referrer-Policy no-referrer always;
+  location = /config.json { add_header Cache-Control "no-store" always; add_header Content-Security-Policy "default-src 'none'" always; }
+  location / { try_files $uri $uri/ /index.html; }
+}
