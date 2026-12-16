@@ -30,6 +30,7 @@ export class Proto {
       const why = { 401: "Proto did not accept the sign-in", 403: "Proto refused", 404: "Proto does not have this", 500: "Proto failed" }[r.status] || `Proto answered ${r.status}`;
       throw new ProtoError(r.status, `${why}${detail ? ": " + detail : ""}`);
     }
+    if (binary === "text") return r.text();
     return binary ? r.arrayBuffer() : r.json();
   }
 
@@ -53,5 +54,22 @@ export class Proto {
       if ([0, 404, 405].includes(e.status)) return null; // a missing route has no CORS headers, so the browser reports it as unreachable
       throw e;
     }
+  }
+
+  // Optional (asked of Proto): the version's drawn views (plans, sections) and one view as SVG.
+  async views(project, storeRef) {
+    try {
+      const r = await this.call(`/v1/views?project=${encodeURIComponent(project)}&store_ref=${encodeURIComponent(storeRef)}`);
+      return Array.isArray(r) ? r : r.views || [];
+    } catch (e) {
+      if ([0, 404, 405].includes(e.status)) return null;
+      throw e;
+    }
+  }
+
+  view(project, storeRef, name, categories) {
+    const q = `project=${encodeURIComponent(project)}&store_ref=${encodeURIComponent(storeRef)}&name=${encodeURIComponent(name)}`
+      + (categories && categories.length ? `&categories=${encodeURIComponent(categories.join(","))}` : "");
+    return this.call(`/v1/view?${q}`, { binary: "text" });
   }
 }

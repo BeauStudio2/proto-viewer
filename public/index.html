@@ -56,6 +56,23 @@
     </section>
 
     <section>
+      <h2>Floor</h2>
+      <label>Show <select id="floor"><option value="">All floors</option></select></label>
+      <div class="row"><label class="check inline"><input type="radio" name="mode" value="3d" checked> 3D</label>
+        <label class="check inline"><input type="radio" name="mode" value="plan"> Plan (from above)</label></div>
+      <label class="check"><input id="cut" type="checkbox" checked> Cut at 4 ft, like a floor plan</label>
+      <p class="small muted">Or click an element and pick "Show this floor". The plan is the 3D model seen from above;
+        <span id="drawingNote">Proto's own plan drawing opens when Proto offers it.</span></p>
+      <button id="openDrawing" class="small" hidden>Open Proto's plan drawing</button>
+    </section>
+
+    <section>
+      <h2>Trades</h2>
+      <div id="trades" class="params small muted">Load a model.</div>
+      <div class="row"><button id="tradesAll" class="small">All</button></div>
+    </section>
+
+    <section>
       <h2>View</h2>
       <label class="check"><input id="ghost" type="checkbox"> Fade what did not change</label>
       <div class="legend"><span class="sw moved"></span>moved <span class="sw replaced"></span>reshaped
@@ -68,6 +85,8 @@
     <canvas id="canvas"></canvas>
     <div id="busy" hidden><div class="spinner"></div><span id="busyText"></span></div>
     <div id="error" class="error" hidden></div>
+    <div id="drawing" hidden><div class="bar"><b id="drawingTitle"></b><button id="closeDrawing" class="small">Close</button></div>
+      <div class="sheet"><img id="drawingImg" alt="Plan drawing from Proto"></div></div>
   </div>
 
   <aside id="right">

@@ -2,6 +2,7 @@
 import * as THREE from "../vendor/three/three.module.js";
 import { GLTFLoader } from "../vendor/three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "../vendor/three/addons/controls/OrbitControls.js";
+import { categoryOf, tradeOf } from "./trades.js";
 
 const COLORS = { base: 0xc9ccd1, moved: 0x2f6fde, replaced: 0xe8892b, added: 0x2fae5a, picked: 0xf2d22e };
 
@@ -13,7 +14,9 @@ function mat(color, ghost = false) {
 const MATS = {
   base: mat(COLORS.base), ghost: mat(COLORS.base, true), moved: mat(COLORS.moved),
   replaced: mat(COLORS.replaced), added: mat(COLORS.added), picked: mat(COLORS.picked),
+  cut: mat(0x4a5263), cutGhost: mat(0x4a5263, true),
 };
+const FLAT = new Set(["ProtoSlab", "ProtoRoof", "ProtoCeiling"]); // seen from above, these are the floor, not cut
 
 function elementOf(obj) {
   for (let o = obj; o; o = o.parent) {
@@ -33,8 +36,19 @@ export class ModelView {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xf4f5f7);
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.1, 5000);
-    this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.enableDamping = true;
+    this.persp = this.camera;
+    this.orbit = new OrbitControls(this.persp, canvas);
+    this.orbit.enableDamping = true;
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 5000);
+    this.ortho.up.set(0, 0, -1); // plan: model north (+Y, glTF -Z) at the top of the screen
+    this.pan = new OrbitControls(this.ortho, canvas);
+    this.pan.enableRotate = false;
+    this.pan.screenSpacePanning = true;
+    this.pan.enabled = false;
+    this.controls = this.orbit;
+    this.renderer.localClippingEnabled = false;
+    this.range = null; // [lo, hi] metres (glTF Y) kept visible, or null
+    this.hiddenTrades = new Set();
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.6);
     sun.position.set(-1, 2, 1.5);
@@ -57,8 +71,10 @@ export class ModelView {
     const c = this.renderer.domElement;
     const w = c.clientWidth || 800, h = c.clientHeight || 600;
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.aspect = w / h;
+    this.persp.aspect = w / h;
+    this.persp.updateProjectionMatrix();
+    if (this.planBox) this._frameOrtho();
   }
 
   parse(buffer) {
@@ -70,7 +86,8 @@ export class ModelView {
     const gltf = await this.parse(buffer);
     this.root = gltf.scene;
     this.byPath.clear();
-    this.state = { touched: new Set(), extra: [], ghost: this.state.ghost, picked: null };
+    this.state = { touched: new Set(), extra: [], ghost: this.state.ghost, plan: this.state.plan, picked: null };
+    this.root.updateMatrixWorld(true);
     this.root.traverse((o) => {
       if (o.isMesh && !o.geometry.attributes.normal) o.geometry.computeVertexNormals();
       const p = o.userData && o.userData["proto:element"];
@@ -79,14 +96,37 @@ export class ModelView {
         o.userData._home = o.position.clone();
       }
     });
-    for (const o of this.byPath.values()) setMaterial(o, this.state.ghost ? MATS.ghost : MATS.base);
+    this.counts = new Map(); // trade -> Map(category -> n)
+    for (const o of this.byPath.values()) {
+      const t = tradeOf(o.userData), c = categoryOf(o.userData);
+      o.userData._trade = t;
+      if (!this.counts.has(t)) this.counts.set(t, new Map());
+      this.counts.get(t).set(c, (this.counts.get(t).get(c) || 0) + 1);
+    }
+    for (const o of this.byPath.values()) {
+      setMaterial(o, this.baseMaterial(o));
+      o.userData._box = new THREE.Box3().setFromObject(o);
+    }
     this.scene.add(this.root);
+    this._vis();
     this.fit();
     return { elements: this.byPath.size, meta: gltf.asset?.extras || gltf.parser?.json?.asset?.extras || {} };
   }
 
+  // What is on screen now: the whole model, or only what lies in the kept height range.
+  shownBox() {
+    if (!this.range) return new THREE.Box3().setFromObject(this.root);
+    const box = new THREE.Box3();
+    for (const o of this.byPath.values()) {
+      const b = o.userData._box;
+      if (o.visible && b && (this.rangeMode === "filter" || (b.max.y >= this.range[0] && b.min.y <= this.range[1]))) box.union(b);
+    }
+    return box.isEmpty() ? new THREE.Box3().setFromObject(this.root) : box;
+  }
+
   fit() {
-    const box = new THREE.Box3().setFromObject(this.root);
+    if (this.planBox) { this.setPlan(true); return; }
+    const box = this.shownBox();
     const size = box.getSize(new THREE.Vector3()), centre = box.getCenter(new THREE.Vector3());
     const r = size.length() / 2;
     this.camera.near = r / 500;
@@ -96,13 +136,18 @@ export class ModelView {
     this.controls.target.copy(centre);
   }
 
-  baseMaterial() {
+  baseMaterial(o) {
+    if (this.state.plan && o && !FLAT.has(o.userData["proto:kind"])) return this.state.ghost ? MATS.cutGhost : MATS.cut;
     return this.state.ghost ? MATS.ghost : MATS.base;
+  }
+
+  _recolour() {
+    for (const [p, o] of this.byPath) if (!this.state.touched.has(p)) setMaterial(o, this.baseMaterial(o));
   }
 
   setGhost(on) {
     this.state.ghost = on;
-    for (const [p, o] of this.byPath) if (!this.state.touched.has(p)) setMaterial(o, this.baseMaterial());
+    this._recolour();
   }
 
   // Put back everything the last delta touched.
@@ -111,12 +156,13 @@ export class ModelView {
       const o = this.byPath.get(p);
       if (!o) continue;
       o.position.copy(o.userData._home);
-      o.visible = true;
-      setMaterial(o, this.baseMaterial());
+      o.userData._gone = false;
+      setMaterial(o, this.baseMaterial(o));
     }
     for (const x of this.state.extra) x.parent?.remove(x);
     this.state.touched = new Set();
     this.state.extra = [];
+    this._vis();
   }
 
   // Apply a delta against the loaded version (never against the previous delta).
@@ -144,19 +190,20 @@ export class ModelView {
         this.state.touched.add(p);
       } else if (op.op === "replace" || op.op === "add") {
         const n = fresh.get(p);
-        if (o) { o.visible = false; this.state.touched.add(p); }
+        if (o) { o.userData._gone = true; this.state.touched.add(p); }
         if (!n) { missing.push(p); continue; }
         n.updateMatrixWorld(true);
         const copy = n.clone();
         copy.applyMatrix4(n.parent ? n.parent.matrixWorld : new THREE.Matrix4());
-        copy.userData = { ...n.userData, _sketch: op.op };
+        copy.userData = { ...n.userData, _sketch: op.op, _trade: tradeOf(n.userData) };
         setMaterial(copy, op.op === "add" ? MATS.added : MATS.replaced);
         this.root.add(copy);
         this.state.extra.push(copy);
       } else if (op.op === "remove") {
-        if (o) { o.visible = false; this.state.touched.add(p); }
+        if (o) { o.userData._gone = true; this.state.touched.add(p); }
       }
     }
+    this._vis();
     return { missing };
   }
 
@@ -165,7 +212,9 @@ export class ModelView {
     const v = new THREE.Vector2(((e.clientX - c.left) / c.width) * 2 - 1, -((e.clientY - c.top) / c.height) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.setFromCamera(v, this.camera);
-    const hits = ray.intersectObject(this.root, true).filter((h) => h.object.visible && h.object.material !== MATS.ghost);
+    const shown = (o) => { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; };
+    const hits = ray.intersectObject(this.root, true).filter((h) => shown(h.object) && h.object.material !== MATS.ghost
+      && (!this.range || this.rangeMode === "filter" || (h.point.y >= this.range[0] - 1e-3 && h.point.y <= this.range[1] + 1e-3)));
     const el = hits.length ? elementOf(hits[0].object) : null;
     if (this.state.picked) {
       const { obj, mats } = this.state.picked;
@@ -179,7 +228,65 @@ export class ModelView {
       this.state.picked = { obj: el, mats };
       setMaterial(el, MATS.picked);
     }
-    this.onPick(el ? { ...el.userData } : null);
+    this.onPick(el ? { ...el.userData } : null, hits.length ? hits[0].point.y : null);
+  }
+
+  _inRange(o) {
+    if (!this.range || this.rangeMode !== "filter") return true;
+    const b = o.userData._box || new THREE.Box3().setFromObject(o);
+    return b.min.y >= this.range[0] && b.min.y <= this.range[1];
+  }
+
+  _vis() {
+    for (const o of this.byPath.values()) o.visible = !o.userData._gone && !this.hiddenTrades.has(o.userData._trade) && this._inRange(o);
+    for (const x of this.state.extra) x.visible = !this.hiddenTrades.has(x.userData._trade) && this._inRange(x);
+  }
+
+  setHiddenTrades(set) {
+    this.hiddenTrades = new Set(set);
+    if (this.root) this._vis();
+  }
+
+  // Keep only what lies between two heights (metres, glTF Y); null shows everything. "clip" cuts shapes at
+  // the two heights; "filter" keeps whole elements that start between them (a plan: walls seen from above
+  // show their full thickness instead of a hollow cut).
+  setRange(range, mode = "clip") {
+    this.range = range;
+    this.rangeMode = mode;
+    if (this.root) this._vis();
+    this.renderer.clippingPlanes = range && mode === "clip"
+      ? [new THREE.Plane(new THREE.Vector3(0, 1, 0), -range[0]), new THREE.Plane(new THREE.Vector3(0, -1, 0), range[1])]
+      : [];
+  }
+
+  // Plan: look straight down with no perspective; 3D: orbit again.
+  setPlan(on) {
+    if (!this.root) return;
+    this.state.plan = on;
+    this._recolour();
+    if (!on) {
+      this.planBox = null;
+      this.camera = this.persp; this.controls = this.orbit;
+      this.pan.enabled = false; this.orbit.enabled = true;
+      return;
+    }
+    this.planBox = this.shownBox();
+    const c = this.planBox.getCenter(new THREE.Vector3());
+    this.ortho.position.set(c.x, this.planBox.max.y + 50, c.z);
+    this.ortho.far = this.planBox.max.y - this.planBox.min.y + 200;
+    this.pan.target.set(c.x, this.planBox.min.y, c.z);
+    this.ortho.lookAt(this.pan.target);
+    this.ortho.zoom = 1;
+    this._frameOrtho();
+    this.camera = this.ortho; this.controls = this.pan;
+    this.orbit.enabled = false; this.pan.enabled = true;
+  }
+
+  _frameOrtho() {
+    const s = this.planBox.getSize(new THREE.Vector3());
+    const half = Math.max(s.x / this.aspect, s.z) * 0.55;
+    Object.assign(this.ortho, { left: -half * this.aspect, right: half * this.aspect, top: half, bottom: -half });
+    this.ortho.updateProjectionMatrix();
   }
 
   kindOf(path) {

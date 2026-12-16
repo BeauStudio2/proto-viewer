@@ -2,11 +2,14 @@ import * as auth from "./auth.js";
 import { Proto } from "./proto.js";
 import { ModelView } from "./scene.js";
 import { checkBasis, money, price, protoColumnCY } from "./budget.js";
+import { TRADES } from "./trades.js";
 
 const $ = (id) => document.getElementById(id);
 const BASIS_KEY = "proto-viewer.basis";
 const st = { cfg: null, proto: null, project: "", storeRef: "", root: "", params: [], levels: [], picked: new Set(),
-  delta: null, seq: 0, basis: null, versions: [] };
+  delta: null, seq: 0, basis: null, versions: [],
+  floor: "", hidden: new Set(), views: null, pickedFloor: "" };
+const CUT_MM = 1219.2; // 4 ft: the usual plan cut height
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -63,14 +66,16 @@ async function loadModel() {
   showError(null);
   try {
     const t0 = performance.now();
-    const [buf, p] = await Promise.all([st.proto.model(st.project, st.storeRef), st.proto.parameters(st.project, st.storeRef)]);
+    const [buf, p, vw] = await Promise.all([st.proto.model(st.project, st.storeRef),
+      st.proto.parameters(st.project, st.storeRef), st.proto.views(st.project, st.storeRef).catch(() => null)]);
+    st.views = vw;
     busy("Drawing…");
     const info = await view.load(buf);
     st.delta = null;
     st.params = (p?.parameters || []).filter((x) => x.target);
     st.levels = p?.levels || [];
     st.picked = new Set();
-    renderParams();
+    renderParams(); renderFloors(); renderTrades();
     $("loadInfo").textContent = `${info.elements.toLocaleString()} elements · ${(buf.byteLength / 1e6).toFixed(1)} MB · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
     renderBudget(); renderDocs(); $("element").innerHTML = "Click an element to see where it comes from.";
   } catch (e) { showError(e); }
@@ -125,7 +130,7 @@ async function sketch(edits) {
   const my = ++st.seq;
   $("edits").value = JSON.stringify(edits, null, 1);
   if (!edits.length) {
-    view.reset(); st.delta = null;
+    view.reset(); st.delta = null; applyFloor();
     $("sketchInfo").textContent = ""; $("keep").hidden = true;
     renderBudget(); renderDocs();
     return;
@@ -138,6 +143,7 @@ async function sketch(edits) {
     if (my !== st.seq) return; // a newer change was asked for meanwhile
     const r = await view.apply(d);
     st.delta = d;
+    applyFloor();
     const s = d.summary || {};
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     $("sketchInfo").innerHTML = `${(s.touched || 0).toLocaleString()} elements changed: ${(s.moved || 0).toLocaleString()} moved, ${(s.replaced || 0).toLocaleString()} reshaped, ${s.added || 0} added, ${s.removed || 0} removed.
@@ -203,13 +209,95 @@ function renderDocs() {
     <p class="muted">Pictures are previews; the PDF sheet render stays the drawing of record.</p>`;
 }
 
-function onPick(ud) {
+function onPick(ud, y) {
   const box = $("element");
+  const lv = y == null ? null : floorAt(y * 1000);
+  st.pickedFloor = lv ? lv.path : "";
   if (!ud) { box.className = "small muted"; box.textContent = "Click an element to see where it comes from."; return; }
   box.className = "small";
   const rows = Object.entries(ud).filter(([k]) => !k.startsWith("_") && k !== "name")
     .map(([k, v]) => `<div class="muted">${esc(k)}</div><div>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</div>`).join("");
-  box.innerHTML = `${ud._sketch ? `<div class="warn">Shown as sketched (${esc(ud._sketch)})</div>` : ""}<div class="kv">${rows}</div>`;
+  box.innerHTML = `${ud._sketch ? `<div class="warn">Shown as sketched (${esc(ud._sketch)})</div>` : ""}
+    ${lv ? `<div class="row"><span>Floor: <b>${esc(lv.name)}</b></span><button id="showFloor" class="small">Show this floor</button></div>` : ""}
+    <div class="kv"><div class="muted">trade</div><div>${esc(ud._trade || "")}</div>${rows}</div>`;
+  if (lv) $("showFloor").onclick = () => { $("floor").value = lv.path; applyFloor(true); };
+}
+
+// Levels at their current height: the stored elevation, or where the sketch moved it.
+function levelsNow() {
+  const moved = new Map((st.delta?.summary?.levels_changed || []).filter((c) => /elevation/.test(c.attr || "elevation"))
+    .map((c) => [c.path, c.to]));
+  return st.levels.map((l) => ({ ...l, elev: +(moved.has(l.path) ? moved.get(l.path) : l.elevation) }))
+    .sort((a, b) => a.elev - b.elev);
+}
+
+function floorAt(mm) {
+  let hit = null;
+  for (const l of levelsNow()) if (l.elev <= mm + 50) hit = l;
+  return hit;
+}
+
+function renderFloors() {
+  const sel = $("floor");
+  sel.innerHTML = `<option value="">All floors</option>` + [...st.levels].reverse()
+    .map((l) => `<option value="${esc(l.path)}">${esc(l.name)} (${ftin(+l.elevation)})</option>`).join("");
+  sel.disabled = !st.levels.length;
+  if (!st.levels.length) $("drawingNote").textContent = "Proto did not list this version's levels.";
+  applyFloor();
+}
+
+function viewFor(level) {
+  if (!st.views || !level) return null;
+  return st.views.find((v) => (v.kind || "plan") === "plan" && (v.level === level.path || v.level === level.name)) || null;
+}
+
+function applyFloor(refit = false) {
+  if (!view?.root) return;
+  const path = $("floor").value, plan = document.querySelector('input[name="mode"]:checked').value === "plan";
+  const ls = levelsNow(), i = ls.findIndex((l) => l.path === path);
+  if (i < 0) {
+    view.setRange(null);
+  } else {
+    const lo = ls[i].elev - 500, next = ls[i + 1] ? ls[i + 1].elev - 10 : Infinity;
+    const hi = plan && $("cut").checked ? Math.min(ls[i].elev + CUT_MM, next) : next;
+    view.setRange([lo / 1000, hi / 1000], plan ? "filter" : "clip");
+  }
+  if (plan !== !!view.planBox) view.setPlan(plan);
+  else if (refit) view.fit();
+  const v = i < 0 ? null : viewFor(ls[i]);
+  $("openDrawing").hidden = !v;
+  $("drawingNote").textContent = st.views ? (i < 0 ? "pick a floor to open Proto's plan drawing." : v ? "Proto has a plan drawing of this floor." : "Proto has no plan drawing of this floor.")
+    : "Proto's own plan drawing opens when Proto offers it.";
+}
+
+async function openDrawing() {
+  const ls = levelsNow(), l = ls.find((x) => x.path === $("floor").value), v = viewFor(l);
+  if (!v) return;
+  busy("Proto is drawing the plan…");
+  try {
+    const cats = st.hidden.size ? [...(view.counts || new Map())].filter(([t]) => !st.hidden.has(t)).flatMap(([, m]) => [...m.keys()]) : [];
+    const svg = await st.proto.view(st.project, st.storeRef, v.name, cats);
+    $("drawingImg").src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    $("drawingTitle").textContent = `${v.name} · ${l.name} · drawn by Proto${st.delta ? " (stored design, not the sketch)" : ""}`;
+    $("drawing").hidden = false;
+  } catch (e) { showError(e); }
+  busy("");
+}
+
+function renderTrades() {
+  const box = $("trades");
+  const counts = view.counts || new Map();
+  box.className = "params small";
+  box.innerHTML = TRADES.map((t) => {
+    const m = counts.get(t) || new Map(), n = [...m.values()].reduce((a, b) => a + b, 0);
+    const cats = [...m.entries()].sort((a, b) => b[1] - a[1]).map(([c, k]) => `${esc(c)} ${k.toLocaleString()}`).join(", ");
+    return `<label><input type="checkbox" data-t="${esc(t)}" ${st.hidden.has(t) ? "" : "checked"} ${n ? "" : "disabled"}>
+      <span>${esc(t)}</span><span class="v">${n ? n.toLocaleString() : "none in this model"}</span></label>${cats ? `<div class="cats">${cats}</div>` : ""}`;
+  }).join("");
+  box.querySelectorAll("input").forEach((el) => el.addEventListener("change", () => {
+    el.checked ? st.hidden.delete(el.dataset.t) : st.hidden.add(el.dataset.t);
+    view.setHiddenTrades(st.hidden);
+  }));
 }
 
 function loadBasis(text) {
@@ -257,6 +345,12 @@ async function main() {
   $("copyEdits").onclick = () => navigator.clipboard.writeText($("keepEdits").value);
   $("ghost").onchange = () => view.setGhost($("ghost").checked);
   $("fit").onclick = () => view.root && view.fit();
+  $("floor").onchange = () => applyFloor(true);
+  document.querySelectorAll('input[name="mode"]').forEach((el) => { el.onchange = () => applyFloor(true); });
+  $("cut").onchange = () => applyFloor(true);
+  $("openDrawing").onclick = openDrawing;
+  $("closeDrawing").onclick = () => { $("drawing").hidden = true; };
+  $("tradesAll").onclick = () => { st.hidden = new Set(); view.setHiddenTrades(st.hidden); renderTrades(); };
   $("basisFile").onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
