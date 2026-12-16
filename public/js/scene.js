@@ -96,6 +96,28 @@ export class ModelView {
         o.userData._home = o.position.clone();
       }
     });
+    for (const o of this.byPath.values()) {
+      setMaterial(o, this.baseMaterial(o));
+      o.userData._box = new THREE.Box3().setFromObject(o);
+    }
+    this.retag();
+    this.scene.add(this.root);
+    this._vis();
+    this.fit();
+    return { elements: this.byPath.size, meta: gltf.asset?.extras || gltf.parser?.json?.asset?.extras || {},
+      untagged: [...this.byPath.values()].filter((o) => !o.userData["proto:category"]).length };
+  }
+
+  // Group elements into trades; `extra` ({path: {category, level, kind}}) fills what the glTF lacks.
+  retag(extra) {
+    if (extra) {
+      for (const [p, v] of Object.entries(extra)) {
+        const o = this.byPath.get(p);
+        if (!o || !v) continue;
+        if (v.category && !o.userData["proto:category"]) o.userData["proto:category"] = v.category;
+        if (v.level && !o.userData["proto:level"]) o.userData["proto:level"] = v.level;
+      }
+    }
     this.counts = new Map(); // trade -> Map(category -> n)
     for (const o of this.byPath.values()) {
       const t = tradeOf(o.userData), c = categoryOf(o.userData);
@@ -103,14 +125,7 @@ export class ModelView {
       if (!this.counts.has(t)) this.counts.set(t, new Map());
       this.counts.get(t).set(c, (this.counts.get(t).get(c) || 0) + 1);
     }
-    for (const o of this.byPath.values()) {
-      setMaterial(o, this.baseMaterial(o));
-      o.userData._box = new THREE.Box3().setFromObject(o);
-    }
-    this.scene.add(this.root);
-    this._vis();
-    this.fit();
-    return { elements: this.byPath.size, meta: gltf.asset?.extras || gltf.parser?.json?.asset?.extras || {} };
+    if (this.root) this._vis();
   }
 
   // What is on screen now: the whole model, or only what lies in the kept height range.

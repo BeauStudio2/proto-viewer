@@ -71,6 +71,10 @@ async function loadModel() {
     st.views = vw;
     busy("Drawing…");
     const info = await view.load(buf);
+    if (info.untagged) {
+      const ex = await st.proto.elements(st.project, st.storeRef).catch(() => null);
+      if (ex) view.retag(ex.elements || ex);
+    }
     st.delta = null;
     st.params = (p?.parameters || []).filter((x) => x.target);
     st.levels = p?.levels || [];
@@ -218,6 +222,7 @@ function onPick(ud, y) {
   const rows = Object.entries(ud).filter(([k]) => !k.startsWith("_") && k !== "name")
     .map(([k, v]) => `<div class="muted">${esc(k)}</div><div>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</div>`).join("");
   box.innerHTML = `${ud._sketch ? `<div class="warn">Shown as sketched (${esc(ud._sketch)})</div>` : ""}
+    ${ud["proto:shape"] === "bbox" ? `<div class="warn">Placeholder box: Revit's bounding box for this element, not its shape.</div>` : ""}
     ${lv ? `<div class="row"><span>Floor: <b>${esc(lv.name)}</b></span><button id="showFloor" class="small">Show this floor</button></div>` : ""}
     <div class="kv"><div class="muted">trade</div><div>${esc(ud._trade || "")}</div>${rows}</div>`;
   if (lv) $("showFloor").onclick = () => { $("floor").value = lv.path; applyFloor(true); };
@@ -248,7 +253,8 @@ function renderFloors() {
 
 function viewFor(level) {
   if (!st.views || !level) return null;
-  return st.views.find((v) => (v.kind || "plan") === "plan" && (v.level === level.path || v.level === level.name)) || null;
+  return st.views.find((v) => (v.kind || "plan") === "plan"
+    && (v.level === level.path || v.level === level.name || v.level_name === level.name)) || null;
 }
 
 function applyFloor(refit = false) {
@@ -276,7 +282,7 @@ async function openDrawing() {
   busy("Proto is drawing the plan…");
   try {
     const cats = st.hidden.size ? [...(view.counts || new Map())].filter(([t]) => !st.hidden.has(t)).flatMap(([, m]) => [...m.keys()]) : [];
-    const svg = await st.proto.view(st.project, st.storeRef, v.name, cats);
+    const svg = await st.proto.view(st.project, st.storeRef, v.path || v.name, cats);
     $("drawingImg").src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     $("drawingTitle").textContent = `${v.name} · ${l.name} · drawn by Proto${st.delta ? " (stored design, not the sketch)" : ""}`;
     $("drawing").hidden = false;

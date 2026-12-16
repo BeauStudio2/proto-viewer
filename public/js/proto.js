@@ -67,8 +67,18 @@ export class Proto {
     }
   }
 
+  // Optional: category/level/kind per element for versions stored before Proto put them in the glTF.
+  async elements(project, storeRef) {
+    try {
+      return await this.call(`/v1/elements?project=${encodeURIComponent(project)}&store_ref=${encodeURIComponent(storeRef)}`);
+    } catch (e) {
+      if ([0, 404, 405].includes(e.status)) return null;
+      throw e;
+    }
+  }
+
   view(project, storeRef, name, categories) {
-    const q = `project=${encodeURIComponent(project)}&store_ref=${encodeURIComponent(storeRef)}&name=${encodeURIComponent(name)}`
+    const q = `project=${encodeURIComponent(project)}&store_ref=${encodeURIComponent(storeRef)}&view=${encodeURIComponent(name)}`
       + (categories && categories.length ? `&categories=${encodeURIComponent(categories.join(","))}` : "");
     return this.call(`/v1/view?${q}`, { binary: "text" });
   }
