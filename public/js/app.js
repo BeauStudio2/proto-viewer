@@ -46,11 +46,12 @@ async function loadVersions() {
     st.versions = v;
     const sel = $("version");
     sel.innerHTML = v.map((x, i) => `<option value="${esc(x.store_ref)}">${i === v.length - 1 ? "Latest: " : ""}${esc(versionLabel(x))}</option>`).join("");
-    // Default: the version this person loaded last here; else the largest source (not generated) version
+    // Default: the version this person loaded last here; else the deploy's DEFAULT_ROOT_HASH; else the largest source (not generated) version
     // when Proto says which is which; else the last listed.
     const kept = localStorage.getItem(VERSION_KEY + st.project);
     const sources = v.filter((x) => x.origin !== "generated" && typeof x.elements === "number").sort((a, b) => b.elements - a.elements);
-    if (v.length) sel.value = v.some((x) => x.store_ref === kept) ? kept : (sources[0] || v[v.length - 1]).store_ref;
+    const set = st.cfg.defaultRoot && v.find((x) => x.root_hash === st.cfg.defaultRoot);
+    if (v.length) sel.value = v.some((x) => x.store_ref === kept) ? kept : (set || sources[0] || v[v.length - 1]).store_ref;
     st.storeRef = sel.value;
     $("loadInfo").textContent = v.length ? `${v.length} stored version${v.length > 1 ? "s" : ""}` : "Proto has no stored version of this project yet.";
     showError(null);

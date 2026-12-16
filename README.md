@@ -34,7 +34,7 @@ docker build -t proto-viewer . && docker run -p 8080:8080 -e PROTO_URL=... -e SI
 ```
 
 Cloud Run: `gcloud run deploy proto-viewer --source . --region us-east4 --allow-unauthenticated
---set-env-vars PROTO_URL=<proto>,SIGNIN_ISSUER=<issuer>,SIGNIN_CLIENT_ID=<client>,DEFAULT_PROJECT=<name>`.
+--set-env-vars PROTO_URL=<proto>,SIGNIN_ISSUER=<issuer>,SIGNIN_CLIENT_ID=<client>,DEFAULT_PROJECT=<name>` (optional `DEFAULT_ROOT_HASH=<root hash>`: the version a first visit loads when the project holds several, such as trade models).
 The page itself is public (it is only code); every piece of data needs the person's sign-in.
 
 three.js 0.170.0 is vendored under `public/vendor/three` (MIT, see its LICENSE).

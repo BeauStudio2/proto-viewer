@@ -7,7 +7,7 @@ export PORT="${PORT:-8080}"
 export SIGNIN_ORIGIN="$(printf '%s' "$SIGNIN_ISSUER" | sed -E 's#^(https://[^/]+).*#\1#')"
 cat > /usr/share/nginx/html/config.json <<JSON
 {"protoUrl": "${PROTO_URL}", "issuer": "${SIGNIN_ISSUER}", "clientId": "${SIGNIN_CLIENT_ID}",
- "scope": "${SIGNIN_SCOPE:-openid email profile}", "project": "${DEFAULT_PROJECT:-}"}
+ "scope": "${SIGNIN_SCOPE:-openid email profile}", "project": "${DEFAULT_PROJECT:-}", "defaultRoot": "${DEFAULT_ROOT_HASH:-}"}
 JSON
 envsubst '${PORT} ${PROTO_URL} ${SIGNIN_ORIGIN}' < /etc/nginx/viewer.conf.template > /etc/nginx/conf.d/default.conf
 exec nginx -g 'daemon off;'
